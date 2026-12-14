@@ -79,6 +79,10 @@ jobs:
         with:
           name: personal-notion-server
           path: backend/dist-server
+      - uses: actions/download-artifact@v4
+        with:
+          name: personal-notion-web
+          path: web/dist
       - name: Install SSH key
         run: |
           install -m 700 -d ~/.ssh
