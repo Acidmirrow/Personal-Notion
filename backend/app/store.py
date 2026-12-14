@@ -35,6 +35,16 @@ class PageStore:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS chat_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path)
@@ -85,6 +95,45 @@ class PageStore:
                 "SELECT * FROM pages ORDER BY created_at DESC LIMIT ?", (limit,)
             ).fetchall()
         return [self._row(row) for row in rows]
+
+    def add_chat_exchange(self, user_text: str, assistant_text: str) -> None:
+        timestamp = _now()
+        with self._lock, self._connect() as connection:
+            connection.executemany(
+                "INSERT INTO chat_messages (role, content, created_at) VALUES (?, ?, ?)",
+                [
+                    ("user", user_text, timestamp),
+                    ("assistant", assistant_text, timestamp),
+                ],
+            )
+
+    def list_chat_messages(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM (
+                    SELECT id, role, content, created_at
+                    FROM chat_messages
+                    ORDER BY id DESC
+                    LIMIT ?
+                ) ORDER BY id ASC
+                """,
+                (limit,),
+            ).fetchall()
+        return [self._chat_row(row) for row in rows]
+
+    def clear_chat_messages(self) -> None:
+        with self._lock, self._connect() as connection:
+            connection.execute("DELETE FROM chat_messages")
+
+    @staticmethod
+    def _chat_row(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "role": row["role"],
+            "content": row["content"],
+            "created_at": row["created_at"],
+        }
 
     @staticmethod
     def _row(row: sqlite3.Row) -> dict[str, Any]:

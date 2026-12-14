@@ -46,6 +46,28 @@ export default function App() {
   useEffect(() => {
     if (!token) return;
     let alive = true;
+    const sync = () => {
+      if (chatBusy) return;
+      api
+        .chatHistory()
+        .then((items) => {
+          if (alive) setChatMessages(items);
+        })
+        .catch(() => {
+          // история догрузится при следующем опросе
+        });
+    };
+    sync();
+    const timer = setInterval(sync, 4000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [api, token, chatBusy]);
+
+  useEffect(() => {
+    if (!token) return;
+    let alive = true;
     api
       .me()
       .then((auth) => {
@@ -126,13 +148,15 @@ export default function App() {
     setChatInput("");
     setChatMessages((current) => [...current, { role: "user", content: message }]);
     try {
-      const response = await api.chat(message, history);
-      setChatMessages((current) => [
-        ...current,
-        { role: "assistant", content: response.reply },
-      ]);
+      await api.chat(message, history);
+      setChatMessages(await api.chatHistory());
     } catch (err) {
       setChatError(err instanceof Error ? err.message : "AI-ответ недоступен");
+      try {
+        setChatMessages(await api.chatHistory());
+      } catch {
+        // оставляем локальное состояние
+      }
     } finally {
       setChatBusy(false);
     }

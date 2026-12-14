@@ -53,6 +53,8 @@ export interface LoginResponse {
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
+  id?: number;
+  created_at?: string;
 }
 
 export interface ChatResponse {
@@ -146,6 +148,15 @@ export function createInboxClient({ baseUrl, token, fetchImpl }: InboxClientOpti
         method: "POST",
         body: JSON.stringify({ message, history }),
       });
+    },
+    chatHistory: async (limit = 100) => {
+      const data = await request<{ messages: ChatMessage[] }>(
+        `/api/chat/history?limit=${limit}`,
+      );
+      return data.messages;
+    },
+    clearChatHistory: async () => {
+      return request<{ ok: boolean }>("/api/chat/history", { method: "DELETE" });
     },
   };
 }

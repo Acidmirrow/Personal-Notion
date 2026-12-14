@@ -136,12 +136,30 @@ async def create_page(
 
 @app.post("/api/chat")
 async def ai_chat(payload: ChatRequest, _user: str = Depends(_require_auth)) -> dict[str, Any]:
-    history = [{"role": item.role, "content": item.content} for item in payload.history]
+    # Каноническая история хранится в SQLite и общая для web/mobile.
+    history = [
+        {"role": item["role"], "content": item["content"]}
+        for item in store.list_chat_messages(12)
+    ]
     try:
         result = await chat(payload.message, history, settings)
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    store.add_chat_exchange(payload.message, result.reply)
     return {"reply": result.reply, "model": result.model}
+
+
+@app.get("/api/chat/history")
+async def chat_history(
+    limit: int = 100, _user: str = Depends(_require_auth)
+) -> dict[str, Any]:
+    return {"messages": store.list_chat_messages(min(max(limit, 1), 200))}
+
+
+@app.delete("/api/chat/history")
+async def clear_chat_history(_user: str = Depends(_require_auth)) -> dict[str, bool]:
+    store.clear_chat_messages()
+    return {"ok": True}
 
 
 # В нативном деплое backend отдаёт и собранный web, и API на одном порту.

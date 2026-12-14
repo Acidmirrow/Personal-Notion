@@ -84,3 +84,26 @@ def test_login_creates_page_and_chat_uses_only_fixed_model() -> None:
         )
         assert forced.status_code == 200
         assert forced.json()["model"] == "deepseek-v4.1-flash"
+        history = client.get("/api/chat/history", headers=headers)
+        assert history.status_code == 200
+        messages = history.json()["messages"]
+        assert [item["role"] for item in messages] == [
+            "user",
+            "assistant",
+            "user",
+            "assistant",
+        ]
+        assert messages[0]["content"] == "Помоги составить план"
+        assert messages[-2]["content"] == "Привет"
+        # История общая: второй клиент с тем же токеном видит те же сообщения.
+        second = TestClient(app)
+        shared = second.get(
+            "/api/chat/history", headers={"Authorization": f"Bearer {token}"}
+        )
+        assert shared.status_code == 200
+        assert shared.json()["messages"] == messages
+        cleared = second.delete(
+            "/api/chat/history", headers={"Authorization": f"Bearer {token}"}
+        )
+        assert cleared.status_code == 200
+        assert client.get("/api/chat/history", headers=headers).json()["messages"] == []

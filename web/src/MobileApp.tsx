@@ -72,6 +72,28 @@ export default function MobileApp() {
     };
   }, [api, token]);
 
+  useEffect(() => {
+    if (!token) return;
+    let alive = true;
+    const sync = () => {
+      if (chatBusy) return;
+      api
+        .chatHistory()
+        .then((items) => {
+          if (alive) setChatMessages(items);
+        })
+        .catch(() => {
+          // история догрузится при следующем опросе
+        });
+    };
+    sync();
+    const timer = window.setInterval(sync, 4000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [api, token, chatBusy]);
+
   const login = async () => {
     if (!loginName.trim() || !loginPassword || loginBusy) return;
     setLoginBusy(true);
@@ -131,13 +153,15 @@ export default function MobileApp() {
     setChatInput("");
     setChatMessages((current) => [...current, { role: "user", content: message }]);
     try {
-      const response = await api.chat(message, history);
-      setChatMessages((current) => [
-        ...current,
-        { role: "assistant", content: response.reply },
-      ]);
+      await api.chat(message, history);
+      setChatMessages(await api.chatHistory());
     } catch (err) {
       setChatError(err instanceof Error ? err.message : "AI-ответ недоступен");
+      try {
+        setChatMessages(await api.chatHistory());
+      } catch {
+        // оставляем локальное состояние
+      }
     } finally {
       setChatBusy(false);
     }
