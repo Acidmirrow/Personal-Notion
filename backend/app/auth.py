@@ -31,12 +31,12 @@ def _unb64(value: str) -> bytes:
 def hash_password(password: str, iterations: int = PBKDF2_ITERATIONS) -> str:
     salt = secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
-    return f"pbkdf2_sha256${iterations}${_b64(salt)}${_b64(digest)}"
+    return f"pbkdf2_sha256:{iterations}:{_b64(salt)}:{_b64(digest)}"
 
 
 def verify_password(password: str, encoded: str) -> bool:
     try:
-        algorithm, iterations, salt_b64, digest_b64 = encoded.split("$", 3)
+        algorithm, iterations, salt_b64, digest_b64 = encoded.split(":", 3)
         if algorithm != "pbkdf2_sha256":
             return False
         expected = _unb64(digest_b64)
