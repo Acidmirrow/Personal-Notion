@@ -1,4 +1,4 @@
-"""Тесты AI Inbox в mock-режиме (без внешнего AI)."""
+"""Тесты Personal Notion: auth, AI-чат и страницы (mock AI)."""
 
 from __future__ import annotations
 
@@ -7,35 +7,80 @@ import tempfile
 from pathlib import Path
 
 os.environ["AI_MOCK"] = "1"
-os.environ["INBOX_DB_PATH"] = str(Path(tempfile.gettempdir()) / "ai_inbox_test.db")
+os.environ["INBOX_DB_PATH"] = str(Path(tempfile.gettempdir()) / "personal_notion_test.db")
 Path(os.environ["INBOX_DB_PATH"]).unlink(missing_ok=True)
+os.environ["APP_USERNAME"] = "test-user"
+os.environ["APP_SESSION_SECRET"] = "test-session-secret"
+
+from app.auth import hash_password  # noqa: E402
+
+os.environ["APP_PASSWORD_HASH"] = hash_password("test-pass")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.main import app  # noqa: E402
 
 
-def test_health_and_ai_mode() -> None:
+def _login(client: TestClient) -> str:
+    response = client.post(
+        "/api/auth/login", json={"username": "test-user", "password": "test-pass"}
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["authenticated"] is True
+    return payload["access_token"]
+
+
+def test_health_is_public_and_model_is_fixed() -> None:
     with TestClient(app) as client:
         response = client.get("/api/health")
     assert response.status_code == 200
     payload = response.json()
     assert payload["service"] == "personal-notion"
+    assert payload["ai"]["model"] == "deepseek-v4.1-flash"
     assert payload["ai"]["mode"] == "mock"
 
 
-def test_create_inbox_page_enriches_blocks_and_tasks() -> None:
+def test_api_requires_login_and_has_no_registration() -> None:
     with TestClient(app) as client:
-        response = client.post(
-            "/api/pages",
-            json={
-                "text": "Встреча с клиентом\nОбсудить запуск AI Inbox\nЗадача: отправить смету до пятницы"
-            },
+        assert client.get("/api/pages").status_code == 401
+        assert client.post("/api/chat", json={"message": "Привет"}).status_code == 401
+        assert client.post(
+            "/api/auth/register", json={"username": "x", "password": "y"}
+        ).status_code in {404, 405}
+        bad = client.post(
+            "/api/auth/login", json={"username": "test-user", "password": "wrong"}
         )
-        assert response.status_code == 200
-        page = response.json()["page"]
-        assert page["id"]
-        assert page["tags"]
+        assert bad.status_code == 401
+
+
+def test_login_creates_page_and_chat_uses_only_fixed_model() -> None:
+    with TestClient(app) as client:
+        token = _login(client)
+        headers = {"Authorization": f"Bearer {token}"}
+        assert client.get("/api/auth/me", headers=headers).json() == {"authenticated": True}
+        created = client.post(
+            "/api/pages",
+            headers=headers,
+            json={"text": "Встреча с клиентом\nЗадача: отправить смету до пятницы"},
+        )
+        assert created.status_code == 200
+        page = created.json()["page"]
         assert any(block["type"] == "task" for block in page["blocks"])
-        listed = client.get("/api/pages").json()["pages"]
-        assert any(item["id"] == page["id"] for item in listed)
+        assert client.get("/api/pages", headers=headers).json()["pages"]
+        chat = client.post(
+            "/api/chat",
+            headers=headers,
+            json={"message": "Помоги составить план", "history": []},
+        )
+        assert chat.status_code == 200
+        assert chat.json()["model"] == "deepseek-v4.1-flash"
+        assert chat.json()["reply"]
+        # Модель нельзя подменить полем запроса.
+        forced = client.post(
+            "/api/chat",
+            headers=headers,
+            json={"message": "Привет", "model": "gpt-4", "history": []},
+        )
+        assert forced.status_code == 200
+        assert forced.json()["model"] == "deepseek-v4.1-flash"

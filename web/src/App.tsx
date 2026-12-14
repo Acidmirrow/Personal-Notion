@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  AI_MODEL,
+  ChatMessage,
   InboxPage,
   createInboxClient,
 } from "@ai-inbox/shared";
@@ -7,9 +9,11 @@ import {
 const apiBase =
   (import.meta.env.VITE_API_BASE_URL as string | undefined) ??
   (import.meta.env.DEV ? "http://localhost:8031" : "");
-const api = createInboxClient({ baseUrl: apiBase });
+const TOKEN_KEY = "pn_access_token";
 
 export default function App() {
+  const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) ?? "");
+  const [checking, setChecking] = useState(true);
   const [pages, setPages] = useState<InboxPage[]>([]);
   const [selected, setSelected] = useState<InboxPage | null>(null);
   const [text, setText] = useState("");
@@ -17,19 +21,92 @@ export default function App() {
   const [error, setError] = useState("");
   const [mode, setMode] = useState("connecting");
 
+  const [loginName, setLoginName] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [loginError, setLoginError] = useState("");
+
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [chatInput, setChatInput] = useState("");
+  const [chatBusy, setChatBusy] = useState(false);
+  const [chatError, setChatError] = useState("");
+
+  const api = useMemo(() => createInboxClient({ baseUrl: apiBase, token }), [token]);
+  const publicApi = useMemo(() => createInboxClient({ baseUrl: apiBase }), []);
+
   useEffect(() => {
-    api
+    publicApi
       .health()
       .then((health) => setMode(`AI ${health.ai.mode}`))
       .catch(() => setMode("API offline"));
+  }, [publicApi]);
+
+  useEffect(() => {
+    if (!token) {
+      setChecking(false);
+      return;
+    }
+    let alive = true;
     api
-      .listPages()
-      .then((items) => {
-        setPages(items);
-        setSelected(items[0] ?? null);
+      .me()
+      .then((auth) => {
+        if (!alive) return;
+        if (!auth.authenticated) throw new Error("Требуется авторизация");
+        return api.listPages().then((items) => {
+          if (!alive) return;
+          setPages(items);
+          setSelected(items[0] ?? null);
+        });
       })
-      .catch((err: Error) => setError(err.message));
-  }, []);
+      .catch(() => {
+        if (!alive) return;
+        localStorage.removeItem(TOKEN_KEY);
+        setToken("");
+        setPages([]);
+        setSelected(null);
+      })
+      .finally(() => {
+        if (alive) setChecking(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [api, publicApi, token]);
+
+  const login = async () => {
+    if (!loginName.trim() || !loginPassword || loginBusy) return;
+    setLoginBusy(true);
+    setLoginError("");
+    try {
+      // me() проверяет cookie, но новый токен сохраняем для Authorization.
+      const session = await publicApi.login({
+        username: loginName.trim(),
+        password: loginPassword,
+      });
+      localStorage.setItem(TOKEN_KEY, session.access_token);
+      setToken(session.access_token);
+      setLoginPassword("");
+      setChecking(true);
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : "Не удалось войти");
+    } finally {
+      setLoginBusy(false);
+    }
+  };
+
+  const logout = async () => {
+    try {
+      await api.logout();
+    } catch {
+      // даже при сетевой ошибке очищаем локальную сессию
+    }
+    localStorage.removeItem(TOKEN_KEY);
+    setToken("");
+    setPages([]);
+    setSelected(null);
+    setChatMessages([]);
+    setChatInput("");
+  };
 
   const tasks = useMemo(
     () => selected?.blocks.filter((block) => block.type === "task") ?? [],
@@ -51,6 +128,74 @@ export default function App() {
       setBusy(false);
     }
   };
+
+  const sendChat = async () => {
+    const message = chatInput.trim();
+    if (!message || chatBusy) return;
+    const history = chatMessages.slice(-10);
+    setChatBusy(true);
+    setChatError("");
+    setChatInput("");
+    setChatMessages((current) => [...current, { role: "user", content: message }]);
+    try {
+      const response = await api.chat(message, history);
+      setChatMessages((current) => [
+        ...current,
+        { role: "assistant", content: response.reply },
+      ]);
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : "AI-ответ недоступен");
+    } finally {
+      setChatBusy(false);
+    }
+  };
+
+  if (!token) {
+    return (
+      <div className="auth-shell">
+        <form
+          className="auth-card"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void login();
+          }}
+        >
+          <div className="brand auth-brand">
+            <span className="brand-mark">◈</span>
+            <div>
+              <strong>Personal Notion</strong>
+              <small>AI inbox workspace</small>
+            </div>
+          </div>
+          <h1>Вход в рабочее пространство</h1>
+          <p className="auth-caption">Доступ только для владельца аккаунта.</p>
+          <label className="field">
+            <span>Логин</span>
+            <input
+              value={loginName}
+              onChange={(event) => setLoginName(event.target.value)}
+              autoComplete="username"
+              autoFocus
+            />
+          </label>
+          <label className="field">
+            <span>Пароль</span>
+            <input
+              type="password"
+              value={loginPassword}
+              onChange={(event) => setLoginPassword(event.target.value)}
+              autoComplete="current-password"
+            />
+          </label>
+          {loginError && <p className="error">{loginError}</p>}
+          <button className="primary auth-submit" type="submit" disabled={loginBusy}>
+            {loginBusy ? "Проверяю…" : "Войти"}
+          </button>
+          <p className="auth-footer">AI-модель: {AI_MODEL}</p>
+        </form>
+      </div>
+    );
+  }
 
   return (
     <div className="shell">
@@ -81,10 +226,15 @@ export default function App() {
               </span>
             </button>
           ))}
-          {!pages.length && <p className="muted">Пока пусто — добавьте первую заметку.</p>}
+          {!pages.length && !checking && (
+            <p className="muted">Пока пусто — добавьте первую заметку.</p>
+          )}
         </nav>
+        <button className="logout" onClick={() => void logout()}>
+          Выйти
+        </button>
         <p className="sidebar-note">
-          AI разбирает текст в заголовок, summary, теги и задачи. API-ключ остаётся на сервере.
+          AI разбирает текст в заголовок, summary, теги и задачи. Ключ остаётся на сервере.
         </p>
       </aside>
 
@@ -94,7 +244,10 @@ export default function App() {
             <span className="eyebrow">WORKSPACE / INBOX</span>
             <h1>Входящие, которые сами становятся структурой</h1>
           </div>
-          <span className="mode-pill">{mode}</span>
+          <div className="topbar-meta">
+            <span className="mode-pill">{mode}</span>
+            <span className="model-pill">{AI_MODEL}</span>
+          </div>
         </header>
 
         <section className="capture">
@@ -108,7 +261,7 @@ export default function App() {
               }
             }}
             placeholder="Вставьте заметку, запись встречи или список задач…"
-            rows={5}
+            rows={4}
           />
           <div className="capture-actions">
             <span className="hint">⌘↵ — отправить в AI Inbox</span>
@@ -117,6 +270,46 @@ export default function App() {
             </button>
           </div>
           {error && <p className="error">{error}</p>}
+        </section>
+
+        <section className="ai-chat">
+          <div className="ai-head">
+            <div>
+              <span className="eyebrow">AI ASSISTANT</span>
+              <h2>Чат с Personal Notion</h2>
+            </div>
+            <span className="model-pill">{AI_MODEL}</span>
+          </div>
+          <div className="chat-log">
+            {!chatMessages.length && (
+              <p className="chat-empty">
+                Спросите AI о задаче, плане или попросите превратить мысль в структуру.
+              </p>
+            )}
+            {chatMessages.map((message, index) => (
+              <div className={`chat-message ${message.role}`} key={`${message.role}-${index}`}>
+                <span>{message.role === "user" ? "Вы" : "AI"}</span>
+                <p>{message.content}</p>
+              </div>
+            ))}
+          </div>
+          <div className="chat-input-row">
+            <input
+              value={chatInput}
+              onChange={(event) => setChatInput(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                  void sendChat();
+                }
+              }}
+              placeholder="Напишите сообщение AI…"
+            />
+            <button className="primary" onClick={() => void sendChat()} disabled={chatBusy || !chatInput.trim()}>
+              {chatBusy ? "Думаю…" : "Отправить"}
+            </button>
+          </div>
+          {chatError && <p className="error">{chatError}</p>}
         </section>
 
         {selected ? (

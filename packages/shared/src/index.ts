@@ -1,5 +1,7 @@
 export type BlockType = "heading" | "paragraph" | "task";
 
+export const AI_MODEL = "deepseek-v4.1-flash" as const;
+
 export interface Block {
   id: string;
   type: BlockType;
@@ -34,6 +36,30 @@ export interface HealthResponse {
   };
 }
 
+export interface AuthStatus {
+  authenticated: boolean;
+}
+
+export interface LoginInput {
+  username: string;
+  password: string;
+}
+
+export interface LoginResponse {
+  authenticated: boolean;
+  access_token: string;
+}
+
+export interface ChatMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface ChatResponse {
+  reply: string;
+  model: typeof AI_MODEL;
+}
+
 export interface ApiErrorBody {
   detail?: string;
 }
@@ -49,20 +75,25 @@ export class ApiError extends Error {
 
 export interface InboxClientOptions {
   baseUrl: string;
+  token?: string;
   fetchImpl?: typeof fetch;
 }
 
-export function createInboxClient({ baseUrl, fetchImpl }: InboxClientOptions) {
+export function createInboxClient({ baseUrl, token, fetchImpl }: InboxClientOptions) {
   const root = baseUrl.replace(/\/+$/, "");
+  let authToken = token ?? "";
+
   const request = async <T>(path: string, init?: RequestInit): Promise<T> => {
     const fetcher = fetchImpl ?? globalThis.fetch;
     if (!fetcher) throw new Error("fetch is not available in this runtime");
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      ...((init?.headers as Record<string, string> | undefined) ?? {}),
+    };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
     const response = await fetcher(`${root}${path}`, {
       ...init,
-      headers: {
-        "Content-Type": "application/json",
-        ...(init?.headers ?? {}),
-      },
+      headers,
     });
     let payload: unknown = null;
     try {
@@ -79,6 +110,22 @@ export function createInboxClient({ baseUrl, fetchImpl }: InboxClientOptions) {
 
   return {
     health: () => request<HealthResponse>("/api/health"),
+    login: async (input: LoginInput) => {
+      const data = await request<LoginResponse>("/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+      authToken = data.access_token;
+      return data;
+    },
+    me: () => request<AuthStatus>("/api/auth/me"),
+    logout: async () => {
+      try {
+        await request<{ ok: boolean }>("/api/auth/logout", { method: "POST" });
+      } finally {
+        authToken = "";
+      }
+    },
     listPages: async () => {
       const data = await request<{ pages: InboxPage[] }>("/api/pages");
       return data.pages;
@@ -93,6 +140,12 @@ export function createInboxClient({ baseUrl, fetchImpl }: InboxClientOptions) {
         body: JSON.stringify(input),
       });
       return data.page;
+    },
+    chat: async (message: string, history: ChatMessage[] = []) => {
+      return request<ChatResponse>("/api/chat", {
+        method: "POST",
+        body: JSON.stringify({ message, history }),
+      });
     },
   };
 }

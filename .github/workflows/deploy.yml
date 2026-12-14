@@ -99,15 +99,10 @@ jobs:
             "web/dist/" "${VPS_USER}@${VPS_HOST}:${VPS_PATH}/web/"
           rsync -az \
             "deploy/native/" "${VPS_USER}@${VPS_HOST}:${VPS_PATH}/deploy/native/"
-      - name: Write server secrets
+      - name: Check server env
         run: |
-          cat <<EOF | ssh "${VPS_USER}@${VPS_HOST}" "umask 077; cat > '${VPS_PATH}/.env'"
-          AI_BASE_URL=${{ secrets.INBOX_AI_BASE_URL }}
-          AI_API_KEY=${{ secrets.INBOX_AI_API_KEY }}
-          AI_MODEL=${{ secrets.INBOX_AI_MODEL }}
-          INBOX_DB_PATH=${VPS_PATH}/data/inbox.db
-          WEB_DIST_DIR=${VPS_PATH}/web
-          EOF
+          ssh "${VPS_USER}@${VPS_HOST}" \
+            "test -s '${VPS_PATH}/.env' || { echo 'Server .env is missing'; exit 1; }"
       - name: Restart native service
         run: |
           ssh "${VPS_USER}@${VPS_HOST}" \

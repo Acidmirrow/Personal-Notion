@@ -1,6 +1,6 @@
 # Personal Notion
 
-**Personal Notion** — AI-инбокс: входящие заметки превращаются в Notion-подобные страницы с заголовком, summary, тегами, задачами и блоками `heading / paragraph / task`.
+**Personal Notion** — AI-инбокс: входящие заметки превращаются в Notion-подобные страницы с заголовком, summary, тегами, задачами и блоками `heading / paragraph / task`. Доступ к интерфейсу закрыт логином и паролем; регистрации нет. Встроенный AI-чат работает только с моделью `deepseek-v4.1-flash`.
 
 Код приложения живёт в этом репозитории отдельно от AI Challenge. В AI Challenge остаётся только вкладка урока 31, которая синхронизирует и деплоит этот репозиторий.
 
@@ -31,10 +31,14 @@ deploy/native/        # restart.sh для VPS без Docker
 
 | Метод | Путь | Назначение |
 |---|---|---|
-| GET | `/api/health` | статус сервиса и AI-режима |
-| GET | `/api/pages` | список страниц |
-| GET | `/api/pages/{id}` | одна страница с блоками |
-| POST | `/api/pages` | AI-разбор текста и создание страницы |
+| GET | `/api/health` | публичный статус сервиса и AI-режима |
+| POST | `/api/auth/login` | вход по логину и паролю; регистрации нет |
+| GET | `/api/auth/me` | проверка текущей сессии |
+| POST | `/api/auth/logout` | выход |
+| POST | `/api/chat` | AI-чат, только `deepseek-v4.1-flash` |
+| GET | `/api/pages` | список страниц (нужна авторизация) |
+| GET | `/api/pages/{id}` | одна страница с блоками (нужна авторизация) |
+| POST | `/api/pages` | AI-разбор текста и создание страницы (нужна авторизация) |
 
 `POST /api/pages`:
 
@@ -54,6 +58,7 @@ npm --workspace web run dev
 cd backend
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
+# Для локального входа задайте серверные APP_USERNAME/APP_PASSWORD_HASH/APP_SESSION_SECRET
 AI_MOCK=1 INBOX_DB_PATH=/tmp/inbox.db .venv/bin/uvicorn app.main:app --port 8031
 ```
 
@@ -70,11 +75,11 @@ GitHub Actions workflow `.github/workflows/deploy.yml` запускается н
 
 1. собирает web, mobile bundle и автономный Linux-бинарник backend (PyInstaller);
 2. копирует бинарник, `web/dist` и `deploy/native/` по SSH;
-3. пишет `.env` на сервере с правами `600`;
+3. проверяет наличие server-side `.env` (не перезаписывает ключ и пароль);
 4. запускает `deploy/native/restart.sh` (порт `8031`, cron `@reboot`);
 5. проверяет `<INBOX_PUBLIC_URL>/api/health`.
 
-Secrets репозитория:
+Secrets репозитория (только доступ к VPS и публичный URL):
 
 | Secret | Назначение |
 |---|---|
@@ -83,9 +88,10 @@ Secrets репозитория:
 | `VPS_SSH_KEY` | приватный SSH-ключ деплоя |
 | `VPS_PATH` | каталог приложения на сервере |
 | `INBOX_PUBLIC_URL` | публичный URL приложения |
-| `INBOX_AI_BASE_URL` | OpenAI-совместимый endpoint |
-| `INBOX_AI_API_KEY` | ключ AI-провайдера |
-| `INBOX_AI_MODEL` | модель |
+
+Ключ AI-провайдера, пароль и сессионный секрет **не хранятся в GitHub Secrets и
+не попадают в репозиторий**: они лежат только в server-side `.env` на VPS с
+правами `600`. Workflow проверяет наличие `.env` и не перезаписывает его.
 
 Ручной перезапуск на VPS:
 
@@ -113,4 +119,4 @@ cd backend && python3 -m pytest -q
 
 ## Безопасность
 
-Секреты и ключи не хранятся в репозитории. В `.env.example` только имена переменных. UI, статусы и логи не выводят пароли, логины, токены и персональные данные.
+Секреты и ключи не хранятся в репозитории. В `.env.example` только имена переменных. Ключ AI, hash пароля и `APP_SESSION_SECRET` находятся только в `/var/www/ai/data/ai-inbox/.env` на VPS (режим 600). Пароль хранится как PBKDF2-SHA256 hash. Формы регистрации нет; API страниц и AI-чата требуют авторизацию. UI, статусы и логи не выводят пароли, логины, токены и персональные данные.
