@@ -30,6 +30,7 @@ export default function App() {
   const [chatInput, setChatInput] = useState("");
   const [chatBusy, setChatBusy] = useState(false);
   const [chatError, setChatError] = useState("");
+  const [view, setView] = useState<"web" | "mobile">("web");
 
   const api = useMemo(() => createInboxClient({ baseUrl: apiBase, token }), [token]);
   const publicApi = useMemo(() => createInboxClient({ baseUrl: apiBase }), []);
@@ -250,6 +251,46 @@ export default function App() {
           </div>
         </header>
 
+        <div className="front-tabs" role="tablist" aria-label="Фронты Personal Notion">
+          <button
+            className={`front-tab ${view === "web" ? "active" : ""}`}
+            role="tab"
+            aria-selected={view === "web"}
+            onClick={() => setView("web")}
+          >
+            Веб-фронт
+          </button>
+          <button
+            className={`front-tab ${view === "mobile" ? "active" : ""}`}
+            role="tab"
+            aria-selected={view === "mobile"}
+            onClick={() => setView("mobile")}
+          >
+            Мобильный фронт · эмуляция
+          </button>
+        </div>
+
+        {view === "mobile" ? (
+          <section className="mobile-stage">
+            <div className="phone-frame">
+              <div className="phone-notch" />
+              <iframe title="Personal Notion — мобильный фронт" src="/mobile.html" />
+            </div>
+            <div className="mobile-note">
+              <span className="eyebrow">MOBILE FRONT</span>
+              <h2>Отдельный мобильный фронт</h2>
+              <p>
+                Это отдельная мобильная сборка Personal Notion. Она использует тот же
+                backend: авторизацию, страницы и AI-чат. Войдите один раз в веб-фронте —
+                сессия общая.
+              </p>
+              <p className="mobile-note-muted">
+                Проверка единого API: /api/auth · /api/pages · /api/chat
+              </p>
+            </div>
+          </section>
+        ) : (
+          <>
         <section className="capture">
           <textarea
             value={text}
@@ -352,6 +393,8 @@ export default function App() {
             <h2>Начните с входящего</h2>
             <p>Текст превратится в страницу с блоками, тегами и задачами.</p>
           </section>
+        )}
+          </>
         )}
       </main>
     </div>

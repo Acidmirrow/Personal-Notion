@@ -1,0 +1,59 @@
+:root {
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body, #root { margin: 0; min-height: 100%; background: #191817; }
+body { color: #efede8; }
+button, input, textarea { font: inherit; }
+button { cursor: pointer; }
+
+.m-app { padding: 14px 14px 28px; display: flex; flex-direction: column; gap: 12px; }
+.m-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.m-brand { display: flex; align-items: center; gap: 9px; }
+.m-brand > span { width: 29px; height: 29px; display: grid; place-items: center; border-radius: 9px; background: #f2a65a; color: #21170e; font-weight: 800; }
+.m-brand strong { display: block; font-size: 14px; }
+.m-brand small { display: block; color: #8b8781; font-size: 10px; margin-top: 1px; }
+.m-logout { border: 1px solid #3a3530; background: transparent; color: #bcb7ae; border-radius: 8px; padding: 6px 9px; font-size: 10px; }
+.m-status { color: #8d8982; font-size: 10px; display: flex; align-items: center; gap: 6px; }
+.m-dot { width: 6px; height: 6px; border-radius: 50%; background: #87b87a; display: inline-block; }
+.m-card { background: #1f1d1b; border: 1px solid #34302b; border-radius: 13px; padding: 12px; }
+.m-label { display: block; color: #9d978e; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; margin-bottom: 7px; }
+.m-app textarea, .m-app input, .m-auth input { width: 100%; background: #141312; border: 1px solid #3a3530; color: #efede8; border-radius: 8px; padding: 9px 10px; outline: none; font-size: 13px; }
+.m-app textarea { resize: vertical; min-height: 86px; margin-bottom: 8px; }
+.m-app input:focus, .m-app textarea:focus, .m-auth input:focus { border-color: #f2a65a; }
+.m-primary { width: 100%; background: #f2a65a; color: #21170e; border: 0; border-radius: 8px; padding: 9px 11px; font-weight: 700; font-size: 12px; }
+.m-primary:disabled { opacity: .45; }
+.m-error { color: #ed8c8c; font-size: 11px; margin: 8px 0 0; }
+.m-muted { color: #817d77; font-size: 11px; }
+.m-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 7px; }
+.m-section-head .m-label { margin: 0; }
+.m-chip { color: #bda37f; border: 1px solid #40362b; border-radius: 99px; padding: 3px 7px; font-size: 9px; white-space: nowrap; }
+.m-chat-log { max-height: 220px; overflow: auto; display: flex; flex-direction: column; gap: 7px; margin-bottom: 8px; }
+.m-message { border: 1px solid #302d29; background: #211f1c; border-radius: 8px; padding: 7px 8px; }
+.m-message span { color: #a58b6d; font-size: 9px; text-transform: uppercase; letter-spacing: .08em; }
+.m-message p { margin: 4px 0 0; color: #d8d4cd; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
+.m-message.user { background: #26231f; border-color: #3d352c; }
+.m-row { display: flex; gap: 6px; }
+.m-row input { flex: 1; min-width: 0; }
+.m-send { width: 38px; padding: 8px 0; font-size: 17px; flex: 0 0 38px; }
+.m-pages { display: flex; flex-direction: column; gap: 5px; }
+.m-page-item { text-align: left; border: 1px solid transparent; background: #1d1c1a; border-radius: 8px; padding: 9px 10px; color: #dedbd5; }
+.m-page-item strong { display: block; font-size: 12px; font-weight: 600; }
+.m-page-item small { display: block; color: #817d77; font-size: 10px; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.m-page-item.active { border-color: #4d4134; background: #29231d; }
+.m-detail h2 { margin: 0 0 10px; font-size: 19px; line-height: 1.2; }
+.m-detail h3 { margin: 8px 0 4px; font-size: 15px; }
+.m-detail p { margin: 0 0 8px; color: #c9c5be; font-size: 12px; line-height: 1.5; }
+.m-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; }
+.m-tags span { background: #2c241d; color: #c7a477; border-radius: 99px; padding: 3px 7px; font-size: 9px; }
+.m-block { margin-bottom: 7px; }
+.m-task { background: #211f1c; border-radius: 7px; padding: 8px; color: #dedbd5; font-size: 12px; }
+.m-page-foot { color: #6f6b65; font-size: 9px; margin-top: 10px; }
+
+.m-auth { padding: 30px 18px; display: flex; flex-direction: column; min-height: 100vh; }
+.m-auth h1 { font-size: 22px; margin: 26px 0 6px; }
+.m-auth form { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
+.m-auth label { color: #9d978e; font-size: 10px; display: flex; flex-direction: column; gap: 5px; }
+.m-auth .m-primary { margin-top: 4px; }
+.m-foot { color: #6f6b65; font-size: 9px; margin-top: 18px; }
