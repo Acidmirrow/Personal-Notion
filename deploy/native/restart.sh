@@ -7,7 +7,7 @@ APP_DIR="${AI_INBOX_APP_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
 PORT="${AI_INBOX_PORT:-8031}"
 cd "$APP_DIR"
 
-if [ ! -x ai-inbox-server ]; then
+if [ ! -f ai-inbox-server ]; then
   echo "ai-inbox-server binary is missing" >&2
   exit 1
 fi

@@ -111,6 +111,6 @@ jobs:
       - name: Restart native service
         run: |
           ssh "${VPS_USER}@${VPS_HOST}" \
-            "chmod +x '${VPS_PATH}/deploy/native/restart.sh' && cd '${VPS_PATH}' && AI_INBOX_APP_DIR='${VPS_PATH}' bash deploy/native/restart.sh"
+            "chmod +x '${VPS_PATH}/ai-inbox-server' '${VPS_PATH}/deploy/native/restart.sh' && cd '${VPS_PATH}' && AI_INBOX_APP_DIR='${VPS_PATH}' bash deploy/native/restart.sh"
       - name: Verify public health
         run: curl -fsS --retry 10 --retry-delay 2 "${INBOX_PUBLIC_URL}/api/health"
