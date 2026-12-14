@@ -1,0 +1,12 @@
+{
+  "name": "personal-notion-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": ["packages/*", "web", "mobile"],
+  "scripts": {
+    "dev:web": "npm --workspace web run dev",
+    "build:web": "npm --workspace web run build",
+    "typecheck": "npm --workspace @ai-inbox/shared run typecheck && npm --workspace web run typecheck && npm --workspace mobile run typecheck",
+    "build:mobile": "npm --workspace mobile run export"
+  }
+}

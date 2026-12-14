@@ -1,0 +1,112 @@
+name: deploy-personal-notion
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-personal-notion
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Build web
+        run: npm run build:web
+      - name: Build mobile bundle
+        env:
+          EXPO_PUBLIC_API_BASE_URL: ${{ secrets.INBOX_PUBLIC_URL }}
+        run: npm run build:mobile
+      - name: Build server binary
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq binutils >/dev/null
+          python -m pip install --quiet --upgrade pip
+          python -m pip install --quiet -r backend/requirements.txt pyinstaller
+          cd backend
+          pyinstaller --clean --noconfirm --onefile \
+            --name ai-inbox-server \
+            --distpath dist-server \
+            --workpath /tmp/ai-inbox-build \
+            --specpath /tmp/ai-inbox-spec \
+            --paths . \
+            --hidden-import uvicorn.logging \
+            --hidden-import uvicorn.loops.auto \
+            --hidden-import uvicorn.protocols.http.auto \
+            --hidden-import uvicorn.protocols.websockets.auto \
+            --hidden-import uvicorn.lifespan.on \
+            run_server.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: personal-notion-web
+          path: web/dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: personal-notion-android-bundle
+          path: mobile/dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: personal-notion-server
+          path: backend/dist-server/ai-inbox-server
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      VPS_HOST: ${{ secrets.VPS_HOST }}
+      VPS_USER: ${{ secrets.VPS_USER }}
+      VPS_PATH: ${{ secrets.VPS_PATH }}
+      INBOX_PUBLIC_URL: ${{ secrets.INBOX_PUBLIC_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: personal-notion-server
+          path: backend/dist-server
+      - name: Install SSH key
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts
+      - name: Prepare directories and upload app
+        run: |
+          ssh "${VPS_USER}@${VPS_HOST}" \
+            "mkdir -p '${VPS_PATH}' '${VPS_PATH}/web' '${VPS_PATH}/deploy/native' '${VPS_PATH}/data' '${VPS_PATH}/logs'"
+          rsync -az "backend/dist-server/ai-inbox-server" \
+            "${VPS_USER}@${VPS_HOST}:${VPS_PATH}/ai-inbox-server"
+          rsync -az --delete \
+            "web/dist/" "${VPS_USER}@${VPS_HOST}:${VPS_PATH}/web/"
+          rsync -az \
+            "deploy/native/" "${VPS_USER}@${VPS_HOST}:${VPS_PATH}/deploy/native/"
+      - name: Write server secrets
+        run: |
+          cat <<EOF | ssh "${VPS_USER}@${VPS_HOST}" "umask 077; cat > '${VPS_PATH}/.env'"
+          AI_BASE_URL=${{ secrets.INBOX_AI_BASE_URL }}
+          AI_API_KEY=${{ secrets.INBOX_AI_API_KEY }}
+          AI_MODEL=${{ secrets.INBOX_AI_MODEL }}
+          INBOX_DB_PATH=${VPS_PATH}/data/inbox.db
+          WEB_DIST_DIR=${VPS_PATH}/web
+          EOF
+      - name: Restart native service
+        run: |
+          ssh "${VPS_USER}@${VPS_HOST}" \
+            "chmod +x '${VPS_PATH}/deploy/native/restart.sh' && cd '${VPS_PATH}' && AI_INBOX_APP_DIR='${VPS_PATH}' bash deploy/native/restart.sh"
+      - name: Verify public health
+        run: curl -fsS --retry 10 --retry-delay 2 "${INBOX_PUBLIC_URL}/api/health"

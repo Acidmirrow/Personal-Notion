@@ -1,0 +1,22 @@
+# macOS / editors
+.DS_Store
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Node / build artifacts
+node_modules/
+dist/
+dist-server*/
+.expo/
+
+# Local env / database
+.env
+.env.local
+*.db
+*.db-*

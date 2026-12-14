@@ -1,0 +1,13 @@
+{
+  "expo": {
+    "name": "AI Inbox",
+    "slug": "ai-inbox",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "splash": { "backgroundColor": "#191817" },
+    "android": { "package": "local.aichallenge.aiinbox" },
+    "ios": { "bundleIdentifier": "local.aichallenge.aiinbox" },
+    "extra": { "apiUrl": "http://localhost:8031" }
+  }
+}
