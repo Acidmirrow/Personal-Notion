@@ -58,8 +58,8 @@ export default function App() {
         <div className="brand">
           <span className="brand-mark">◈</span>
           <div>
-            <strong>AI Inbox</strong>
-            <small>Notion-like workspace</small>
+            <strong>Personal Notion</strong>
+            <small>AI inbox workspace</small>
           </div>
         </div>
         <div className="status">

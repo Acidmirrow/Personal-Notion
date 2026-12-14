@@ -43,7 +43,7 @@ class CreatePageRequest(BaseModel):
 async def health() -> dict[str, Any]:
     return {
         "status": "ok",
-        "service": "ai-inbox",
+        "service": "personal-notion",
         "ai": settings.public(),
     }
 

@@ -60,7 +60,7 @@ export default function App() {
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-          <Text style={styles.eyebrow}>AI INBOX</Text>
+          <Text style={styles.eyebrow}>PERSONAL NOTION</Text>
           <Text style={styles.title}>Входящие, которые сами становятся структурой</Text>
           <Text style={styles.caption}>Тот же API, что и в вебе · ключ остаётся на сервере</Text>
 

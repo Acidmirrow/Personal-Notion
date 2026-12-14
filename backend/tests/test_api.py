@@ -20,7 +20,7 @@ def test_health_and_ai_mode() -> None:
         response = client.get("/api/health")
     assert response.status_code == 200
     payload = response.json()
-    assert payload["service"] == "ai-inbox"
+    assert payload["service"] == "personal-notion"
     assert payload["ai"]["mode"] == "mock"
 
 
