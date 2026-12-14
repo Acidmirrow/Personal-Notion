@@ -100,6 +100,24 @@ cd "$VPS_PATH"
 bash deploy/native/restart.sh
 ```
 
+### Bootstrap с нуля одной командой
+
+Workflow публикует latest release с `ai-inbox-server`, `web.tar.gz` и
+`native.tar.gz`. На чистом Linux VPS достаточно одной команды (нужны `curl` и
+`tar`; Docker, Node и pip не требуются):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Acidmirrow/Personal-Notion/main/deploy/native/bootstrap.sh \
+  | bash -s -- /path/to/server.env
+```
+
+`server.env` — это server-side файл с секретами (`AI_API_KEY`,
+`APP_USERNAME`, `APP_PASSWORD_HASH`, `APP_SESSION_SECRET`), который не хранится
+в репозитории. Скрипт скачивает release, раскладывает файлы в `~/ai-inbox`,
+подставляет правильные пути, запускает сервис на `8031` и добавляет `@reboot`
+в crontab. Порт можно изменить: `AI_INBOX_PORT=8032`. Повторный запуск сохраняет
+существующий `.env` и обновляет только код и пути.
+
 ## Мобильное приложение
 
 ```bash

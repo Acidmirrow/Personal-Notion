@@ -1,5 +1,8 @@
 name: deploy-personal-notion
 
+permissions:
+  contents: write
+
 on:
   push:
     branches: [main]
@@ -63,6 +66,10 @@ jobs:
         with:
           name: personal-notion-server
           path: backend/dist-server/ai-inbox-server
+      - uses: actions/upload-artifact@v4
+        with:
+          name: personal-notion-native
+          path: deploy/native
 
   deploy:
     needs: build
@@ -109,3 +116,36 @@ jobs:
             "chmod +x '${VPS_PATH}/ai-inbox-server' '${VPS_PATH}/deploy/native/restart.sh' && cd '${VPS_PATH}' && AI_INBOX_APP_DIR='${VPS_PATH}' bash deploy/native/restart.sh"
       - name: Verify public health
         run: curl -fsS --retry 10 --retry-delay 2 "${INBOX_PUBLIC_URL}/api/health"
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: personal-notion-server
+          path: release/server
+      - uses: actions/download-artifact@v4
+        with:
+          name: personal-notion-web
+          path: release/web
+      - uses: actions/download-artifact@v4
+        with:
+          name: personal-notion-native
+          path: release/native
+      - name: Package release assets
+        run: |
+          chmod +x release/server/ai-inbox-server
+          tar -czf release/web.tar.gz -C release/web .
+          tar -czf release/native.tar.gz -C release/native .
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.${{ github.run_number }}
+          name: Personal Notion v0.1.${{ github.run_number }}
+          make_latest: true
+          files: |
+            release/server/ai-inbox-server
+            release/web.tar.gz
+            release/native.tar.gz

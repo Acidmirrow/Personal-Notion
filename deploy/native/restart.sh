@@ -40,7 +40,7 @@ fi
 echo "$!" > "$APP_DIR/run.pid"
 
 # После перезагрузки VPS поднимаем сервис автоматически (cron пользователя).
-if command -v crontab >/dev/null 2>&1; then
+if [ "${AI_INBOX_SKIP_CRON:-0}" != "1" ] && command -v crontab >/dev/null 2>&1; then
   CRON_LINE="@reboot cd \"$APP_DIR\" && AI_INBOX_APP_DIR=\"$APP_DIR\" bash deploy/native/restart.sh >> logs/restart.log 2>&1"
   if ! crontab -l 2>/dev/null | grep -F "cd \"$APP_DIR\"" >/dev/null; then
     { crontab -l 2>/dev/null || true; echo "$CRON_LINE"; } | crontab -
