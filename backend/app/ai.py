@@ -11,6 +11,14 @@ import httpx
 
 from .settings import Settings
 
+AI_HEADERS = {
+    "Accept": "application/json",
+    "User-Agent": (
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+}
+
 SYSTEM = """Ты AI Inbox. Преобразуй входящий текст в структуру заметки.
 Верни только JSON без markdown:
 {"title": "краткий заголовок", "summary": "1-2 предложения", "tags": ["тег"], "tasks": ["задача"], "blocks": [{"type": "heading|paragraph|task", "text": "..."}]}
@@ -104,7 +112,7 @@ async def enrich(text: str, settings: Settings) -> Enrichment:
         "temperature": 0.1,
         "max_tokens": 800,
     }
-    headers = {"Authorization": f"Bearer {settings.ai_api_key}"}
+    headers = {"Authorization": f"Bearer {settings.ai_api_key}", **AI_HEADERS}
     if "opencode.ai" in settings.ai_base_url:
         headers.update(
             {
@@ -147,7 +155,7 @@ async def complete(messages: list[dict], settings: Settings, tools=None) -> dict
             "max_tokens": 2400}
     if tools:
         body.update(tools=tools, tool_choice="auto", parallel_tool_calls=False)
-    headers = {"Authorization": f"Bearer {settings.ai_api_key}"}
+    headers = {"Authorization": f"Bearer {settings.ai_api_key}", **AI_HEADERS}
     if "opencode.ai" in settings.ai_base_url:
         headers.update(
             {
