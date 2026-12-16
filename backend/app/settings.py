@@ -32,7 +32,8 @@ class Settings:
             # Модель жёстко зафиксирована: другие модели через интерфейс недоступны.
             ai_model=FIXED_AI_MODEL,
             ai_timeout_s=float(os.getenv("AI_TIMEOUT", "120")),
-            ai_mock=os.getenv("AI_MOCK", "1" if not key else "0").strip() == "1",
+            # Только явный тестовый флаг: в production всегда live-модель.
+            ai_mock=os.getenv("AI_MOCK", "0").strip() == "1",
             db_path=Path(os.getenv("INBOX_DB_PATH", "/data/inbox.db")),
             app_username=os.getenv("APP_USERNAME", "").strip(),
             app_password_hash=os.getenv("APP_PASSWORD_HASH", "").strip(),
