@@ -106,9 +106,19 @@ export default function MobileApp() {
     setBusy(true);
     setError("");
     try {
-      const page = await api.createPage({ text: text.trim() });
-      setPages((current) => [page, ...current]);
-      setSelected(page);
+      const notes = text
+        .split(/^\s*---\s*$/m)
+        .map((item) => item.trim())
+        .filter(Boolean);
+      if (notes.length > 1) {
+        const created = await api.createPages(notes.map((item) => ({ text: item })));
+        setPages((current) => [...created, ...current]);
+        setSelected(created[0] ?? null);
+      } else {
+        const page = await api.createPage({ text: notes[0] ?? text.trim() });
+        setPages((current) => [page, ...current]);
+        setSelected(page);
+      }
       setText("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Не удалось создать заметку");
@@ -186,7 +196,7 @@ export default function MobileApp() {
         <textarea
           value={text}
           onChange={(event) => setText(event.target.value)}
-          placeholder="Заметка, встреча или список задач…"
+          placeholder="Заметка, встреча или задачи… Несколько заметок разделяйте строкой ---"
           rows={4}
         />
         <button className="m-primary" onClick={() => void submit()} disabled={busy || !text.trim()}>

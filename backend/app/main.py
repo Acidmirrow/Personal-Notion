@@ -54,6 +54,10 @@ class CreatePageRequest(BaseModel):
     title: str | None = Field(default=None, max_length=180)
 
 
+class BulkCreatePagesRequest(BaseModel):
+    pages: list[CreatePageRequest] = Field(min_length=1, max_length=12)
+
+
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=200)
     password: str = Field(min_length=1, max_length=500)
@@ -137,6 +141,30 @@ async def create_page(
         generation=generation,
     )
     return {"page": page, "ai_mode": enrichment.mode}
+
+
+@app.post("/api/pages/bulk")
+async def create_pages(
+    payload: BulkCreatePagesRequest, _user: str = Depends(_require_auth)
+) -> dict[str, Any]:
+    generation = store.generation()
+    created: list[dict[str, Any]] = []
+    modes: set[str] = set()
+    for item in payload.pages:
+        try:
+            enrichment = await enrich(item.text, settings)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        page = store.create(
+            title=item.title or enrichment.title,
+            summary=enrichment.summary,
+            tags=enrichment.tags,
+            blocks=enrichment.blocks,
+            generation=generation,
+        )
+        created.append(page)
+        modes.add(enrichment.mode)
+    return {"pages": created, "ai_mode": "live" if "live" in modes else "mock"}
 
 
 @app.exception_handler(RequestValidationError)

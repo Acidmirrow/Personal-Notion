@@ -151,6 +151,13 @@ export function createInboxClient({ baseUrl, token, fetchImpl }: InboxClientOpti
       });
       return data.page;
     },
+    createPages: async (inputs: CreatePageInput[]) => {
+      const data = await request<{ pages: InboxPage[] }>("/api/pages/bulk", {
+        method: "POST",
+        body: JSON.stringify({ pages: inputs }),
+      });
+      return data.pages;
+    },
     chat: async (message: string, history: ChatMessage[] = []) => {
       return request<ChatResponse>("/api/chat", {
         method: "POST",

@@ -230,14 +230,23 @@ class PageStore:
             page = None
             if approve:
                 changes = proposal["changes"]
-                if proposal["name"] == "create_page":
-                    page = self._insert(db, **changes)
+                if proposal["name"] in {"create_page", "create_pages"}:
+                    items = changes.get("pages") if proposal["name"] == "create_pages" else [changes]
+                    created = [self._insert(db, **item) for item in (items or [])]
+                    page = created[0] if created else None
+                    reply = (
+                        f"Создано заметок: {len(created)}."
+                        if len(created) > 1
+                        else "Изменения сохранены."
+                    )
                 else:
                     page = self._current(db, row["page_id"], proposal["version"])
                     page.update(changes)
                     self._save(db, page)
+                    reply = "Изменения сохранены."
                 db.execute("UPDATE generations SET rev=rev+1 WHERE owner=?", (self.owner,))
-            reply = "Изменения сохранены." if approve else "Отменено. Данные не изменены."
+            else:
+                reply = "Отменено. Данные не изменены."
             receipt_id = self._message(db, "assistant", reply)
             return reply, page, proposal, receipt_id
 

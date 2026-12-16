@@ -5,7 +5,8 @@ import "./workspace.css";
 const labels: Record<string, string> = {
   search_pages: "Поиск", filter_pages: "Фильтр", get_page: "Чтение заметки",
   count_tasks: "Подсчёт задач", rag_search: "Поиск по тексту", create_page: "Новая заметка",
-  update_page: "Правка заметки", add_task: "Новая задача", update_task: "Правка задачи",
+  create_pages: "Новые заметки", update_page: "Правка заметки", add_task: "Новая задача",
+  add_tasks: "Новые задачи", update_task: "Правка задачи",
 };
 
 type Props = {

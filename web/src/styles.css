@@ -107,6 +107,8 @@ h2 { margin: 8px 0 0; font-size: clamp(22px, 2.5vw, 32px); letter-spacing: -0.03
 .mobile-note h2 { margin: 8px 0 10px; font-size: 22px; }
 .mobile-note p { color: #aaa59d; font-size: 13px; line-height: 1.6; margin: 0 0 12px; }
 .mobile-note-muted { color: #706c66 !important; font-size: 11px !important; }
+.mobile-standalone-link { display: inline-block; color: #f2a65a; font-size: 12px; text-decoration: none; margin-top: 2px; }
+.mobile-standalone-link:hover { text-decoration: underline; }
 @media (max-width: 760px) {
   .mobile-stage { flex-direction: column; align-items: center; gap: 18px; }
   .phone-frame { flex-basis: auto; width: min(100%, 372px); height: 680px; }

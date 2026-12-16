@@ -46,6 +46,10 @@ class Create(Args):
     tasks: list[Text] = Field(default_factory=list, max_length=12)
 
 
+class CreatePages(Args):
+    pages: list[Create] = Field(min_length=1, max_length=12)
+
+
 class Edit(Page):
     title: Short | None = None
     text: Text | None = None
@@ -54,6 +58,10 @@ class Edit(Page):
 
 class AddTask(Page):
     text: Text
+
+
+class AddTasks(Page):
+    tasks: list[Text] = Field(min_length=1, max_length=20)
 
 
 class EditTask(Page):
@@ -69,8 +77,10 @@ REGISTRY = {
     "count_tasks": (Count, "Посчитать задачи. checked=false — открытые. previous_results=true — все результаты последнего поиска/фильтра, иначе page_ids или все страницы."),
     "rag_search": (Query, "Найти фрагменты заметок для ответа на вопрос о фактах. Используй ключевые слова."),
     "create_page": (Create, "Предложить новую заметку с заголовком, текстом, тегами и задачами."),
+    "create_pages": (CreatePages, "Предложить несколько новых заметок за один раз; каждая может содержать свои теги и несколько задач."),
     "update_page": (Edit, "Предложить заменить только указанные заголовок, текст или теги. Не меняет задачи."),
     "add_task": (AddTask, "Предложить новую задачу в заметке."),
+    "add_tasks": (AddTasks, "Предложить несколько новых задач в одной заметке за один раз."),
     "update_task": (EditTask, "Предложить новое название или статус задачи. checked=true — выполнена."),
 }
 TOOLS = [{"type": "function", "function": {"name": name, "description": desc,
@@ -157,6 +167,26 @@ class Tools:
             lines.extend("+ Задача: " + task for task in args.tasks)
             return {"name": name, "preview": "\n".join(lines), "changes": changes}
 
+        if isinstance(args, CreatePages):
+            prepared = []
+            lines = []
+            for index, item in enumerate(args.pages, 1):
+                blocks = [block("heading", item.title), block("paragraph", item.text)]
+                blocks.extend(block("task", task) for task in item.tasks)
+                prepared.append(
+                    dict(title=item.title, summary=item.text, tags=item.tags, blocks=blocks)
+                )
+                lines.append(f"{index}. Создать заметку «{item.title}»")
+                lines.append(item.text)
+                if item.tags:
+                    lines.append("   Теги: " + ", ".join(item.tags))
+                lines.extend("   + Задача: " + task for task in item.tasks)
+            return {
+                "name": name,
+                "preview": "\n".join(lines),
+                "changes": {"pages": prepared},
+            }
+
         if args.page_id in self.ambiguous:
             raise Ask("Есть несколько заметок с таким названием. Уточните дату или тег нужной заметки?")
         page = self.opened.get(args.page_id)
@@ -185,6 +215,10 @@ class Tools:
         elif isinstance(args, AddTask):
             blocks.append(block("task", args.text))
             lines.append("+ Задача: " + args.text)
+        elif isinstance(args, AddTasks):
+            for task_text in args.tasks:
+                blocks.append(block("task", task_text))
+                lines.append("+ Задача: " + task_text)
         elif isinstance(args, EditTask):
             task = next((b for b in blocks if b["type"] == "task" and b["id"] == args.task_id), None)
             if task is None:

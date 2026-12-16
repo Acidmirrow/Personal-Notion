@@ -114,9 +114,19 @@ export default function App() {
     setBusy(true);
     setError("");
     try {
-      const page = await api.createPage({ text: text.trim() });
-      setPages((current) => [page, ...current]);
-      setSelected(page);
+      const notes = text
+        .split(/^\s*---\s*$/m)
+        .map((item) => item.trim())
+        .filter(Boolean);
+      if (notes.length > 1) {
+        const created = await api.createPages(notes.map((item) => ({ text: item })));
+        setPages((current) => [...created, ...current]);
+        setSelected(created[0] ?? null);
+      } else {
+        const page = await api.createPage({ text: notes[0] ?? text.trim() });
+        setPages((current) => [page, ...current]);
+        setSelected(page);
+      }
       setText("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Не удалось создать заметку");
@@ -209,7 +219,7 @@ export default function App() {
           Выйти
         </button>
         <p className="sidebar-note">
-          AI разбирает текст в заголовок, summary, теги и задачи. Ключ остаётся на сервере.
+          AI разбирает текст в заголовок, summary, теги и задачи. Несколько заметок разделяйте строкой ---. Ключ остаётся на сервере.
         </p>
       </aside>
 
@@ -261,6 +271,9 @@ export default function App() {
               <p className="mobile-note-muted">
                 Проверка единого API: /api/auth · /api/pages · /api/chat
               </p>
+              <a className="mobile-standalone-link" href="/mobile.html" target="_blank" rel="noreferrer">
+                Открыть мобильное приложение отдельно ↗
+              </a>
             </div>
           </section>
         ) : (
@@ -275,7 +288,7 @@ export default function App() {
                 void submit();
               }
             }}
-            placeholder="Вставьте заметку, запись встречи или список задач…"
+            placeholder="Вставьте заметку, встречу или задачи… Несколько заметок разделяйте строкой ---"
             rows={4}
           />
           <div className="capture-actions">

@@ -227,6 +227,53 @@ def test_filter_and_edits(api, monkeypatch):
     assert len(db.get(page["id"])["blocks"]) == 4
 
 
+def test_bulk_create_pages_and_add_tasks(api, monkeypatch):
+    client, db = api
+    page = note(db)
+    scripted(
+        monkeypatch,
+        call(
+            "create_pages",
+            pages=[
+                {"title": "План A", "text": "Первый текст", "tags": ["проект"], "tasks": ["Задача A1", "Задача A2"]},
+                {"title": "План B", "text": "Второй текст", "tags": ["идеи"], "tasks": ["Задача B1"]},
+            ],
+        ),
+        "Создано.",
+        call("get_page", page_id=page["id"]),
+        call("add_tasks", page_id=page["id"], tasks=["Новая 1", "Новая 2"]),
+        "Добавлено.",
+    )
+    action = send(client, "Создай две заметки")["action"]
+    assert "План A" in action["preview"] and "План B" in action["preview"]
+    assert len(db.list_pages()) == 1
+    assert decide(client, action).status_code == 200
+    titles = {item["title"] for item in db.list_pages()}
+    assert {"План A", "План B"} <= titles
+    action = send(client, "Добавь две задачи в Орион")["action"]
+    assert "Новая 1" in action["preview"] and "Новая 2" in action["preview"]
+    assert decide(client, action).status_code == 200
+    task_texts = [b["text"] for b in db.get(page["id"])["blocks"] if b["type"] == "task"]
+    assert "Новая 1" in task_texts and "Новая 2" in task_texts
+
+
+def test_bulk_pages_endpoint(api):
+    client, db = api
+    response = client.post(
+        "/api/pages/bulk",
+        json={
+            "pages": [
+                {"text": "Заметка A\nЗадача: Сделать A"},
+                {"text": "Заметка B\nЗадача: Сделать B"},
+            ]
+        },
+    )
+    assert response.status_code == 200
+    pages = response.json()["pages"]
+    assert [item["title"] for item in pages] == ["Заметка A", "Заметка B"]
+    assert all(any(b["type"] == "task" for b in item["blocks"]) for item in pages)
+
+
 def test_ambiguity_and_invented_writes(api, monkeypatch):
     client, db = api
     page = note(db)

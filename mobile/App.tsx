@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
   KeyboardAvoidingView,
   Platform,
@@ -23,6 +24,20 @@ import {
 const apiBase =
   process.env.EXPO_PUBLIC_API_BASE_URL ?? "http://localhost:8031";
 
+const toolLabels: Record<string, string> = {
+  search_pages: "Поиск",
+  filter_pages: "Фильтр",
+  get_page: "Чтение заметки",
+  count_tasks: "Подсчёт задач",
+  rag_search: "Поиск по тексту",
+  create_page: "Новая заметка",
+  create_pages: "Новые заметки",
+  update_page: "Правка заметки",
+  add_task: "Новая задача",
+  add_tasks: "Новые задачи",
+  update_task: "Правка задачи",
+};
+
 export default function App() {
   const [token, setToken] = useState("");
   const [loginName, setLoginName] = useState("");
@@ -32,6 +47,7 @@ export default function App() {
 
   const [pages, setPages] = useState<InboxPage[]>([]);
   const [selected, setSelected] = useState<InboxPage | null>(null);
+  const [selectedTaskId, setSelectedTaskId] = useState("");
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -42,6 +58,10 @@ export default function App() {
   const [chatError, setChatError] = useState("");
 
   const api = useMemo(() => createInboxClient({ baseUrl: apiBase, token }), [token]);
+
+  useEffect(() => {
+    setSelectedTaskId("");
+  }, [selected?.id, selected?.updated_at]);
 
   useEffect(() => {
     if (!token) return;
@@ -128,9 +148,19 @@ export default function App() {
     setBusy(true);
     setError("");
     try {
-      const page = await api.createPage({ text: text.trim() });
-      setPages((current) => [page, ...current]);
-      setSelected(page);
+      const notes = text
+        .split(/^\s*---\s*$/m)
+        .map((item) => item.trim())
+        .filter(Boolean);
+      if (notes.length > 1) {
+        const created = await api.createPages(notes.map((item) => ({ text: item })));
+        setPages((current) => [...created, ...current]);
+        setSelected(created[0] ?? null);
+      } else {
+        const page = await api.createPage({ text: notes[0] ?? text.trim() });
+        setPages((current) => [page, ...current]);
+        setSelected(page);
+      }
       setText("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Ошибка Personal Notion");
@@ -160,6 +190,76 @@ export default function App() {
     } finally {
       setChatBusy(false);
     }
+  };
+
+  const refresh = async (focus?: string) => {
+    const [items, history] = await Promise.all([api.listPages(), api.chatHistory()]);
+    setPages(items);
+    setChatMessages(history);
+    setSelected((current) => items.find((p) => p.id === (focus ?? current?.id)) ?? items[0] ?? null);
+  };
+
+  const lastAction = chatMessages.at(-1)?.action;
+
+  const decide = async (approve: boolean) => {
+    if (!lastAction || chatBusy) return;
+    setChatBusy(true);
+    setChatError("");
+    try {
+      const result = await api.decide(lastAction.id, approve);
+      await refresh(result.page?.id);
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : "Не удалось подтвердить действие");
+    } finally {
+      setChatBusy(false);
+    }
+  };
+
+  const confirmDelete = (taskId?: string) => {
+    if (!selected) return;
+    const title = taskId ? "Удалить задачу?" : "Удалить заметку?";
+    Alert.alert(title, "Это действие нельзя отменить.", [
+      { text: "Отмена", style: "cancel" },
+      {
+        text: "Удалить",
+        style: "destructive",
+        onPress: () => {
+          void (async () => {
+            try {
+              await api.deleteItem(selected, taskId);
+              setSelectedTaskId("");
+              await refresh(selected.id);
+            } catch (err) {
+              setError(err instanceof Error ? err.message : "Не удалось удалить");
+            }
+          })();
+        },
+      },
+    ]);
+  };
+
+  const confirmDeleteAll = () => {
+    Alert.alert("Удалить всё?", "Заметки, задачи и история чата будут удалены без возможности отмены.", [
+      { text: "Отмена", style: "cancel" },
+      {
+        text: "Удалить всё",
+        style: "destructive",
+        onPress: () => {
+          void (async () => {
+            try {
+              await api.deleteAll();
+              setPages([]);
+              setSelected(null);
+              setSelectedTaskId("");
+              setChatMessages([]);
+              setChatInput("");
+            } catch (err) {
+              setError(err instanceof Error ? err.message : "Не удалось очистить");
+            }
+          })();
+        },
+      },
+    ]);
   };
 
   if (!token) {
@@ -236,7 +336,7 @@ export default function App() {
             <TextInput
               value={text}
               onChangeText={setText}
-              placeholder="Вставьте заметку или список задач…"
+              placeholder="Заметка или задачи… Несколько заметок разделяйте строкой ---"
               placeholderTextColor="#6f6b65"
               multiline
               style={styles.input}
@@ -261,8 +361,45 @@ export default function App() {
               <View key={`${message.role}-${index}`} style={styles.chatMessage}>
                 <Text style={styles.chatRole}>{message.role === "user" ? "Вы" : "AI"}</Text>
                 <Text style={styles.chatText}>{message.content}</Text>
+                {!!message.tools?.length && (
+                  <Text style={styles.agentMeta}>
+                    {message.tools.map((tool) => toolLabels[tool] ?? tool).join(" → ")}
+                  </Text>
+                )}
+                {!!message.sources?.length && (
+                  <View style={styles.sources}>
+                    <Text style={styles.agentMeta}>Источники · {message.sources.length}</Text>
+                    {message.sources.map((source, sourceIndex) => (
+                      <Text key={`${source.page_id}-${sourceIndex}`} style={styles.sourceText}>
+                        {source.title}: {source.fragment}
+                      </Text>
+                    ))}
+                  </View>
+                )}
               </View>
             ))}
+            {lastAction && (
+              <View style={styles.confirmBox}>
+                <Text style={styles.confirmTitle}>Подтвердите изменение</Text>
+                <Text style={styles.chatText}>{lastAction.preview}</Text>
+                <View style={styles.confirmRow}>
+                  <Pressable
+                    onPress={() => void decide(true)}
+                    disabled={chatBusy}
+                    style={[styles.button, styles.confirmButton]}
+                  >
+                    <Text style={styles.buttonText}>Подтвердить</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => void decide(false)}
+                    disabled={chatBusy}
+                    style={[styles.button, styles.cancelButton]}
+                  >
+                    <Text style={styles.cancelText}>Отменить</Text>
+                  </Pressable>
+                </View>
+              </View>
+            )}
             <TextInput
               value={chatInput}
               onChangeText={setChatInput}
@@ -317,7 +454,11 @@ export default function App() {
                   {block.type === "heading" ? (
                     <Text style={styles.blockHeading}>{block.text}</Text>
                   ) : block.type === "task" ? (
-                    <Text style={styles.task}>☐ {block.text}</Text>
+                    <Pressable onPress={() => setSelectedTaskId((current) => current === block.id ? "" : block.id)}>
+                      <Text style={[styles.task, selectedTaskId === block.id && styles.taskSelected]}>
+                        ☐ {block.text}
+                      </Text>
+                    </Pressable>
                   ) : (
                     <Text style={styles.paragraph}>{block.text}</Text>
                   )}
@@ -326,6 +467,21 @@ export default function App() {
               <Text style={styles.pageFooter}>
                 {selected.blocks.filter((block) => block.type === "task").length} задач · {selected.id}
               </Text>
+              <View style={styles.deleteRow}>
+                <Pressable
+                  onPress={() => confirmDelete(selectedTaskId)}
+                  disabled={!selectedTaskId}
+                  style={[styles.deleteButton, !selectedTaskId && styles.buttonDisabled]}
+                >
+                  <Text style={styles.deleteText}>Удалить задачу</Text>
+                </Pressable>
+                <Pressable onPress={() => confirmDelete()} style={styles.deleteButton}>
+                  <Text style={styles.deleteText}>Удалить заметку</Text>
+                </Pressable>
+                <Pressable onPress={confirmDeleteAll} style={styles.deleteButton}>
+                  <Text style={styles.deleteText}>Удалить всё</Text>
+                </Pressable>
+              </View>
             </View>
           )}
         </ScrollView>
@@ -370,4 +526,17 @@ const styles = StyleSheet.create({
   paragraph: { color: "#c9c5be", fontSize: 14, lineHeight: 21 },
   task: { color: "#dedbd5", fontSize: 13, backgroundColor: "#211f1c", borderRadius: 7, padding: 9 },
   pageFooter: { color: "#6f6b65", fontSize: 10, marginTop: 14, fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace" },
+  agentMeta: { color: "#a58b6d", fontSize: 10, marginTop: 5, lineHeight: 15 },
+  sources: { marginTop: 4, borderLeftWidth: 2, borderLeftColor: "#4d4134", paddingLeft: 8 },
+  sourceText: { color: "#aaa59d", fontSize: 10, lineHeight: 15, marginTop: 3 },
+  confirmBox: { backgroundColor: "#26231f", borderColor: "#4d4134", borderWidth: 1, borderRadius: 9, padding: 10, marginTop: 10 },
+  confirmTitle: { color: "#f2a65a", fontSize: 12, fontWeight: "700" },
+  confirmRow: { flexDirection: "row", gap: 8 },
+  confirmButton: { flex: 1 },
+  cancelButton: { flex: 1, backgroundColor: "#2c2925" },
+  cancelText: { color: "#d8d4cd", fontSize: 12, fontWeight: "600" },
+  taskSelected: { borderColor: "#f2a65a", borderWidth: 1 },
+  deleteRow: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 12 },
+  deleteButton: { borderWidth: 1, borderColor: "#4a3d3d", borderRadius: 7, paddingHorizontal: 8, paddingVertical: 7 },
+  deleteText: { color: "#ed9c9c", fontSize: 10 },
 });
