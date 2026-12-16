@@ -1,7 +1,7 @@
+import { Workspace } from "./Workspace";
 import { useEffect, useMemo, useState } from "react";
 import {
   AI_MODEL,
-  ChatMessage,
   InboxPage,
   createInboxClient,
 } from "@ai-inbox/shared";
@@ -26,10 +26,6 @@ export default function App() {
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState("");
 
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
-  const [chatInput, setChatInput] = useState("");
-  const [chatBusy, setChatBusy] = useState(false);
-  const [chatError, setChatError] = useState("");
   const [view, setView] = useState<"web" | "mobile">("web");
 
   const api = useMemo(() => createInboxClient({ baseUrl: apiBase, token }), [token]);
@@ -38,7 +34,7 @@ export default function App() {
   useEffect(() => {
     publicApi
       .health()
-      .then((health) => setMode(`AI ${health.ai.mode}`))
+      .then((health) => setMode(health.ai.mode === "mock" ? "Тестовый режим · без LLM" : "AI · онлайн"))
       .catch(() => setMode("API offline"));
   }, [publicApi]);
 
@@ -105,31 +101,8 @@ export default function App() {
     setToken("");
     setPages([]);
     setSelected(null);
-    setChatMessages([]);
-    setChatInput("");
+    setText("");
   };
-
-  useEffect(() => {
-    if (!token) return;
-    let alive = true;
-    const sync = () => {
-      if (chatBusy) return;
-      api
-        .chatHistory()
-        .then((items) => {
-          if (alive) setChatMessages(items);
-        })
-        .catch(() => {
-          // история догрузится при следующем опросе
-        });
-    };
-    sync();
-    const timer = window.setInterval(sync, 4000);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, [api, token, chatBusy]);
 
   const tasks = useMemo(
     () => selected?.blocks.filter((block) => block.type === "task") ?? [],
@@ -149,29 +122,6 @@ export default function App() {
       setError(err instanceof Error ? err.message : "Не удалось создать заметку");
     } finally {
       setBusy(false);
-    }
-  };
-
-  const sendChat = async () => {
-    const message = chatInput.trim();
-    if (!message || chatBusy) return;
-    const history = chatMessages.slice(-10);
-    setChatBusy(true);
-    setChatError("");
-    setChatInput("");
-    setChatMessages((current) => [...current, { role: "user", content: message }]);
-    try {
-      await api.chat(message, history);
-      setChatMessages(await api.chatHistory());
-    } catch (err) {
-      setChatError(err instanceof Error ? err.message : "AI-ответ недоступен");
-      try {
-        setChatMessages(await api.chatHistory());
-      } catch {
-        // оставляем локальное состояние
-      }
-    } finally {
-      setChatBusy(false);
     }
   };
 
@@ -337,45 +287,14 @@ export default function App() {
           {error && <p className="error">{error}</p>}
         </section>
 
-        <section className="ai-chat">
-          <div className="ai-head">
-            <div>
-              <span className="eyebrow">AI ASSISTANT</span>
-              <h2>Чат с Personal Notion</h2>
-            </div>
-            <span className="model-pill">{AI_MODEL}</span>
-          </div>
-          <div className="chat-log">
-            {!chatMessages.length && (
-              <p className="chat-empty">
-                Спросите AI о задаче, плане или попросите превратить мысль в структуру.
-              </p>
-            )}
-            {chatMessages.map((message, index) => (
-              <div className={`chat-message ${message.role}`} key={`${message.role}-${index}`}>
-                <span>{message.role === "user" ? "Вы" : "AI"}</span>
-                <p>{message.content}</p>
-              </div>
-            ))}
-          </div>
-          <div className="chat-input-row">
-            <input
-              value={chatInput}
-              onChange={(event) => setChatInput(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey) {
-                  event.preventDefault();
-                  void sendChat();
-                }
-              }}
-              placeholder="Напишите сообщение AI…"
-            />
-            <button className="primary" onClick={() => void sendChat()} disabled={chatBusy || !chatInput.trim()}>
-              {chatBusy ? "Думаю…" : "Отправить"}
-            </button>
-          </div>
-          {chatError && <p className="error">{chatError}</p>}
-        </section>
+        <Workspace
+          api={api} busy={busy} selected={selected}
+          onPages={(items, focus) => {
+            setPages(items);
+            setSelected(current => items.find(p => p.id === (focus ?? current?.id)) ?? items[0] ?? null);
+          }}
+          onReset={() => { setText(""); setSelected(null); setPages([]); }}
+        />
 
         {selected ? (
           <article className="page">
@@ -399,7 +318,7 @@ export default function App() {
                   {block.type === "paragraph" && <p>{block.text}</p>}
                   {block.type === "task" && (
                     <label className="task">
-                      <input type="checkbox" defaultChecked={Boolean(block.checked)} />
+                      <input type="checkbox" checked={Boolean(block.checked)} readOnly />
                       <span>{block.text}</span>
                     </label>
                   )}

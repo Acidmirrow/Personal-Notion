@@ -2,25 +2,34 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import sqlite3
-import threading
+import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .privacy import redact
+
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
+class Conflict(Exception):
+    """Пользователь подтвердил неактуальную версию данных."""
 
 
 class PageStore:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, owner: str = "") -> None:
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
-        with self._connect() as connection:
+        self.owner = hashlib.sha256(owner.encode()).hexdigest()
+        with self._write() as connection:
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS pages (
@@ -46,6 +55,61 @@ class PageStore:
                 """
             )
 
+            connection.execute("CREATE TABLE IF NOT EXISTS generations (owner TEXT PRIMARY KEY, rev INTEGER)")
+            connection.execute("INSERT OR IGNORE INTO generations VALUES (?,0)", (self.owner,))
+            for table in ("pages", "chat_messages"):
+                columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+                if "owner" not in columns:
+                    connection.execute(f"ALTER TABLE {table} ADD COLUMN owner TEXT")
+                if table == "chat_messages" and "meta" not in columns:
+                    connection.execute("ALTER TABLE chat_messages ADD COLUMN meta TEXT NOT NULL DEFAULT '{}'")
+                if owner:
+                    # Старая установка обслуживала ровно один аккаунт.
+                    connection.execute(f"UPDATE {table} SET owner=? WHERE owner IS NULL", (self.owner,))
+            connection.execute("""CREATE TABLE IF NOT EXISTS proposals (
+                id TEXT PRIMARY KEY, owner TEXT UNIQUE, message_id INTEGER, expires INTEGER,
+                page_id TEXT, preview TEXT, payload TEXT)""")
+            connection.execute("""CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
+                owner UNINDEXED, page_id UNINDEXED, title, fragment, tokenize='unicode61')""")
+            for row in connection.execute("""SELECT * FROM pages WHERE owner=? AND id NOT IN
+                    (SELECT page_id FROM notes_fts WHERE owner=?)""", (self.owner, self.owner)):
+                self._index(connection, self._row(row))
+
+    @contextmanager
+    def _write(self):
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+
+    def _index(self, db, page):
+        key = (self.owner, page["id"])
+        db.execute("DELETE FROM notes_fts WHERE owner=? AND page_id=?", key)
+        parts = [page["summary"], " ".join(page["tags"])]
+        for block in page["blocks"]:
+            if block["type"] == "task":
+                status = "Готово" if block.get("checked") else "Открыто"
+                parts.append(f'{status}: {block["text"]}')
+            elif block["type"] != "heading":
+                parts.append(block["text"])
+        text = "\n".join(dict.fromkeys(filter(None, parts))) or page["title"]
+        text = redact(text)
+        db.executemany("INSERT INTO notes_fts VALUES (?,?,?,?)", [
+            (*key, redact(page["title"]), text[i:i+600]) for i in range(0, len(text), 520)
+        ])
+
+    def retrieve(self, query: str, limit: int = 4) -> list[dict]:
+        words = re.findall(r"[^\W_]+", query.lower())
+        skip = {"что", "как", "где", "для", "когда", "это", "про", "мне", "найди", "какие", "было", "или"}
+        tokens = [w for w in dict.fromkeys(words) if w not in skip and (len(w) > 1 or w.isdigit())][:16]
+        if not tokens:
+            return []
+        match = " OR ".join(f'"{w}"*' for w in tokens)
+        with self._connect() as db:
+            rows = db.execute("""SELECT f.page_id, f.title, f.fragment, p.updated_at
+                FROM notes_fts AS f JOIN pages AS p ON p.id=f.page_id AND p.owner=f.owner
+                WHERE f.owner=? AND notes_fts MATCH ? ORDER BY rank LIMIT ?""", (self.owner, match, limit))
+            return [dict(row) for row in rows]
+
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path)
         connection.row_factory = sqlite3.Row
@@ -58,78 +122,156 @@ class PageStore:
         summary: str,
         tags: list[str],
         blocks: list[dict[str, Any]],
+        generation: int | None = None,
     ) -> dict[str, Any]:
+        with self._write() as db:
+            self._check_generation(db, generation)
+            return self._insert(db, title, summary, tags, blocks)
+
+    def _insert(self, db, title, summary, tags, blocks):
         page_id = uuid.uuid4().hex[:12]
         timestamp = _now()
-        prepared = []
-        for block in blocks:
-            item = dict(block)
-            item.setdefault("id", uuid.uuid4().hex)
-            item.setdefault("type", "paragraph")
-            item.setdefault("text", "")
-            prepared.append(item)
-        with self._lock, self._connect() as connection:
-            connection.execute(
-                "INSERT INTO pages VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    page_id,
-                    title,
-                    summary,
-                    json.dumps(tags, ensure_ascii=False),
-                    json.dumps(prepared, ensure_ascii=False),
-                    timestamp,
-                    timestamp,
-                    "ai",
-                ),
-            )
-        return self.get(page_id) or {}
+        prepared = [{"id": uuid.uuid4().hex, **block} for block in blocks]
+        db.execute("""INSERT INTO pages (id,title,summary,tags,blocks,created_at,updated_at,source,owner)
+            VALUES (?,?,?,?,?,?,?,?,?)""", (page_id, title, summary, json.dumps(tags),
+            json.dumps(prepared), timestamp, timestamp, "ai", self.owner))
+        page = self._fetch(db, page_id)
+        self._index(db, page)
+        return page
 
-    def get(self, page_id: str) -> dict[str, Any] | None:
-        with self._connect() as connection:
-            row = connection.execute("SELECT * FROM pages WHERE id = ?", (page_id,)).fetchone()
+    def _fetch(self, db, page_id):
+        row = db.execute("SELECT * FROM pages WHERE id=? AND owner=?", (page_id, self.owner)).fetchone()
         return self._row(row) if row else None
 
-    def list_pages(self, limit: int = 50) -> list[dict[str, Any]]:
-        with self._connect() as connection:
-            rows = connection.execute(
-                "SELECT * FROM pages ORDER BY created_at DESC LIMIT ?", (limit,)
-            ).fetchall()
-        return [self._row(row) for row in rows]
+    def get(self, page_id: str) -> dict[str, Any] | None:
+        with self._connect() as db:
+            return self._fetch(db, page_id)
 
-    def add_chat_exchange(self, user_text: str, assistant_text: str) -> None:
-        timestamp = _now()
-        with self._lock, self._connect() as connection:
-            connection.executemany(
-                "INSERT INTO chat_messages (role, content, created_at) VALUES (?, ?, ?)",
-                [
-                    ("user", user_text, timestamp),
-                    ("assistant", assistant_text, timestamp),
-                ],
-            )
+    def list_pages(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._connect() as db:
+            rows = db.execute("SELECT * FROM pages WHERE owner=? ORDER BY updated_at DESC LIMIT ?",
+                              (self.owner, limit))
+            return [self._row(row) for row in rows]
+
+    def generation(self):
+        with self._connect() as db:
+            return db.execute("SELECT rev FROM generations WHERE owner=?", (self.owner,)).fetchone()[0]
+
+    def _check_generation(self, db, rev):
+        if rev is not None and not db.execute("SELECT 1 FROM generations WHERE owner=? AND rev=?",
+                                              (self.owner, rev)).fetchone():
+            raise Conflict
+
+    def _current(self, db, page_id, version):
+        page = self._fetch(db, page_id)
+        if not page or version != page["updated_at"]:
+            raise Conflict
+        return page
+
+    def _save(self, db, page):
+        page["updated_at"] = _now()
+        db.execute("""UPDATE pages SET title=?,summary=?,tags=?,blocks=?,updated_at=?
+                      WHERE id=? AND owner=?""", (page["title"], page["summary"], json.dumps(page["tags"]),
+                      json.dumps(page["blocks"]), page["updated_at"], page["id"], self.owner))
+        self._index(db, page)
+
+    def remove(self, page_id, version, task_id=None):
+        with self._write() as db:
+            page = self._current(db, page_id, version)
+            db.execute("DELETE FROM proposals WHERE owner=? AND page_id=?", (self.owner, page_id))
+            if task_id is not None:
+                task = next((b for b in page["blocks"] if b["type"] == "task" and b["id"] == task_id), None)
+                if not task:
+                    raise Conflict
+                page["blocks"].remove(task)
+                # Старый mock склеивал строки пробелами: граница задачи — следующий маркер или конец.
+                summary = page["summary"]
+                paragraph = next((b for b in page["blocks"] if b["type"] == "paragraph" and b["text"] == summary), None)
+                if paragraph:
+                    marker = r"(?:[-*]\s*)?(?:\[\s?\]\s*)?(?i:todo|задача)\s*[:-]\s*"
+                    pattern = rf"(?:^| ){marker}{re.escape(task['text'])}(?=$| {marker})"
+                    cleaned, count = re.subn(pattern, "", summary, count=1)
+                    if count:
+                        page["summary"] = paragraph["text"] = cleaned.lstrip(" ")
+                        if not page["summary"]:
+                            page["blocks"].remove(paragraph)
+                self._save(db, page)
+            else:
+                db.execute("DELETE FROM notes_fts WHERE owner=? AND page_id=?", (self.owner, page_id))
+                db.execute("DELETE FROM pages WHERE owner=? AND id=?", (self.owner, page_id))
+            db.execute("UPDATE generations SET rev=rev+1 WHERE owner=?", (self.owner,))
+
+    def _message(self, db, role, content, meta=None):
+        return db.execute("""INSERT INTO chat_messages (role,content,created_at,owner,meta)
+            VALUES (?,?,?,?,?)""", (role, content, _now(), self.owner, json.dumps(meta or {}))).lastrowid
+
+    def add_chat_exchange(self, user_text, assistant_text, *, generation=None, meta=None, proposal=None):
+        with self._write() as db:
+            self._check_generation(db, generation)
+            self._message(db, "user", user_text)
+            mid = self._message(db, "assistant", assistant_text, meta)
+            # У владельца только один активный черновик. Новая реплика отменяет старый.
+            db.execute("DELETE FROM proposals WHERE owner=?", (self.owner,))
+            if proposal:
+                action = {"id": uuid.uuid4().hex, "preview": proposal["preview"]}
+                db.execute("INSERT INTO proposals VALUES (?,?,?,?,?,?,?)", (
+                    action["id"], self.owner, mid, int(time.time()) + 600,
+                    proposal.get("page_id"), action["preview"], json.dumps(proposal)))
+                return action
+
+    def decide(self, action_id, approve):
+        with self._write() as db:
+            row = db.execute("SELECT * FROM proposals WHERE owner=? AND id=? AND expires>?",
+                             (self.owner, action_id, time.time())).fetchone()
+            if row is None:
+                raise Conflict
+            proposal = json.loads(row["payload"])
+            db.execute("DELETE FROM proposals WHERE owner=?", (self.owner,))
+            page = None
+            if approve:
+                changes = proposal["changes"]
+                if proposal["name"] == "create_page":
+                    page = self._insert(db, **changes)
+                else:
+                    page = self._current(db, row["page_id"], proposal["version"])
+                    page.update(changes)
+                    self._save(db, page)
+                db.execute("UPDATE generations SET rev=rev+1 WHERE owner=?", (self.owner,))
+            reply = "Изменения сохранены." if approve else "Отменено. Данные не изменены."
+            receipt_id = self._message(db, "assistant", reply)
+            return reply, page, proposal, receipt_id
+
+    def annotate_receipt(self, receipt_id, content):
+        # Не восстанавливаем историю, если её очистили, пока модель отвечала.
+        with self._write() as db:
+            db.execute("UPDATE chat_messages SET content=? WHERE owner=? AND id=? AND role='assistant'",
+                       (content, self.owner, receipt_id))
 
     def list_chat_messages(self, limit: int = 100) -> list[dict[str, Any]]:
-        with self._connect() as connection:
-            rows = connection.execute(
-                """
-                SELECT * FROM (
-                    SELECT id, role, content, created_at
-                    FROM chat_messages
-                    ORDER BY id DESC
-                    LIMIT ?
-                ) ORDER BY id ASC
-                """,
-                (limit,),
-            ).fetchall()
-        return [self._chat_row(row) for row in rows]
+        with self._connect() as db:
+            rows = db.execute("""SELECT * FROM (
+                SELECT m.id, m.role, m.content, m.created_at, m.meta, p.id AS action_id, p.preview
+                FROM chat_messages m LEFT JOIN proposals p
+                ON p.owner=m.owner AND p.message_id=m.id AND p.expires>?
+                WHERE m.owner=? ORDER BY m.id DESC LIMIT ?) ORDER BY id ASC""",
+                (time.time(), self.owner, limit))
+            return [self._chat_row(row) for row in rows]
 
-    def clear_chat_messages(self) -> None:
-        with self._lock, self._connect() as connection:
-            connection.execute("DELETE FROM chat_messages")
+    def clear_chat_messages(self, *, workspace=False) -> None:
+        with self._write() as connection:
+            connection.execute("DELETE FROM proposals WHERE owner=?", (self.owner,))
+            if workspace:
+                connection.execute("DELETE FROM notes_fts WHERE owner=?", (self.owner,))
+                connection.execute("DELETE FROM pages WHERE owner=?", (self.owner,))
+            connection.execute("UPDATE generations SET rev=rev+1 WHERE owner=?", (self.owner,))
+            connection.execute("DELETE FROM chat_messages WHERE owner=?", (self.owner,))
 
     @staticmethod
     def _chat_row(row: sqlite3.Row) -> dict[str, Any]:
         return {
             "id": row["id"],
+            **json.loads(row["meta"]),
+            **({"action": {"id": row["action_id"], "preview": row["preview"]}} if row["action_id"] else {}),
             "role": row["role"],
             "content": row["content"],
             "created_at": row["created_at"],

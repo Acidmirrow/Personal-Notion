@@ -1,7 +1,7 @@
+import { Workspace } from "./Workspace";
 import { useEffect, useMemo, useState } from "react";
 import {
   AI_MODEL,
-  ChatMessage,
   InboxPage,
   createInboxClient,
 } from "@ai-inbox/shared";
@@ -25,10 +25,6 @@ export default function MobileApp() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
-  const [chatInput, setChatInput] = useState("");
-  const [chatBusy, setChatBusy] = useState(false);
-  const [chatError, setChatError] = useState("");
   const [mode, setMode] = useState("connect");
 
   const api = useMemo(() => createInboxClient({ baseUrl: apiBase, token }), [token]);
@@ -37,7 +33,7 @@ export default function MobileApp() {
   useEffect(() => {
     publicApi
       .health()
-      .then((health) => setMode(`AI ${health.ai.mode}`))
+      .then((health) => setMode(health.ai.mode === "mock" ? "Тестовый режим · без LLM" : "AI · онлайн"))
       .catch(() => setMode("API offline"));
   }, [publicApi]);
 
@@ -72,28 +68,6 @@ export default function MobileApp() {
     };
   }, [api, token]);
 
-  useEffect(() => {
-    if (!token) return;
-    let alive = true;
-    const sync = () => {
-      if (chatBusy) return;
-      api
-        .chatHistory()
-        .then((items) => {
-          if (alive) setChatMessages(items);
-        })
-        .catch(() => {
-          // история догрузится при следующем опросе
-        });
-    };
-    sync();
-    const timer = window.setInterval(sync, 4000);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, [api, token, chatBusy]);
-
   const login = async () => {
     if (!loginName.trim() || !loginPassword || loginBusy) return;
     setLoginBusy(true);
@@ -124,8 +98,7 @@ export default function MobileApp() {
     setToken("");
     setPages([]);
     setSelected(null);
-    setChatMessages([]);
-    setChatInput("");
+    setText("");
   };
 
   const submit = async () => {
@@ -141,29 +114,6 @@ export default function MobileApp() {
       setError(err instanceof Error ? err.message : "Не удалось создать заметку");
     } finally {
       setBusy(false);
-    }
-  };
-
-  const sendChat = async () => {
-    const message = chatInput.trim();
-    if (!message || chatBusy) return;
-    const history = chatMessages.slice(-10);
-    setChatBusy(true);
-    setChatError("");
-    setChatInput("");
-    setChatMessages((current) => [...current, { role: "user", content: message }]);
-    try {
-      await api.chat(message, history);
-      setChatMessages(await api.chatHistory());
-    } catch (err) {
-      setChatError(err instanceof Error ? err.message : "AI-ответ недоступен");
-      try {
-        setChatMessages(await api.chatHistory());
-      } catch {
-        // оставляем локальное состояние
-      }
-    } finally {
-      setChatBusy(false);
     }
   };
 
@@ -245,40 +195,14 @@ export default function MobileApp() {
         {error && <p className="m-error">{error}</p>}
       </section>
 
-      <section className="m-card">
-        <div className="m-section-head">
-          <label className="m-label">AI-чат</label>
-          <span className="m-chip">{AI_MODEL}</span>
-        </div>
-        <div className="m-chat-log">
-          {!chatMessages.length && (
-            <p className="m-muted">Спросите AI — запрос уйдёт в тот же backend.</p>
-          )}
-          {chatMessages.map((message, index) => (
-            <div className={`m-message ${message.role}`} key={`${message.role}-${index}`}>
-              <span>{message.role === "user" ? "Вы" : "AI"}</span>
-              <p>{message.content}</p>
-            </div>
-          ))}
-        </div>
-        <div className="m-row">
-          <input
-            value={chatInput}
-            onChange={(event) => setChatInput(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                void sendChat();
-              }
-            }}
-            placeholder="Сообщение AI…"
-          />
-          <button className="m-primary m-send" onClick={() => void sendChat()} disabled={chatBusy || !chatInput.trim()}>
-            {chatBusy ? "…" : "→"}
-          </button>
-        </div>
-        {chatError && <p className="m-error">{chatError}</p>}
-      </section>
+      <Workspace mobile
+        api={api} busy={busy} selected={selected}
+        onPages={(items, focus) => {
+          setPages(items);
+          setSelected(current => items.find(p => p.id === (focus ?? current?.id)) ?? items[0] ?? null);
+        }}
+        onReset={() => { setText(""); setSelected(null); setPages([]); }}
+      />
 
       <section>
         <div className="m-section-head">
@@ -312,7 +236,7 @@ export default function MobileApp() {
             <div key={block.id} className="m-block">
               {block.type === "heading" && <h3>{block.text}</h3>}
               {block.type === "paragraph" && <p>{block.text}</p>}
-              {block.type === "task" && <div className="m-task">☐ {block.text}</div>}
+              {block.type === "task" && <div className="m-task">{block.checked ? "☑" : "☐"} {block.text}</div>}
             </div>
           ))}
           <div className="m-page-foot">

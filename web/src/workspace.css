@@ -1,0 +1,20 @@
+.agent-steps, .agent-sources { color: #cead83; font-size: 12px; margin-top: 7px; }
+.agent-sources summary { cursor: pointer; }
+.agent-sources blockquote { margin: 8px 0 0; padding: 5px 10px; border-left: 2px solid #7f5a34; }
+.agent-confirm, .manual-delete [role=alertdialog] { border-radius: 10px; background: #2b261f; padding: 14px; font-size: 13px; line-height: 1.5; }
+.agent-confirm p { white-space: pre-wrap; max-height: 200px; overflow: auto; }
+.agent-confirm button, .manual-delete button, .manual-delete select { padding: 9px 10px; border: 1px solid #4f4438; background: #231f1b; border-radius: 8px; color: #ddd4c9; font-size: 12px; }
+.agent-confirm button:first-of-type { margin-right: 7px; background: #f2a65a; color: #21170e; font-weight: 650; }
+.manual-delete { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 14px; }
+.manual-delete select { flex: 1; min-width: 120px; max-width: 100%; text-overflow: ellipsis; }
+.manual-delete button { color: #f09b91; border-color: #59332f; }
+.manual-delete button:enabled:hover, .manual-delete [role=alertdialog] button:first-of-type { color: #fff; background: #973d35; }
+.manual-delete [role=alertdialog] { width: 100%; background: #2c201f; }
+.manual-delete [role=alertdialog] p { margin: 0 0 10px; }
+.manual-delete [role=alertdialog] button + button { margin-left: 8px; color: #ddd4c9; }
+.manual-delete button:disabled, .agent-confirm button:disabled { opacity: .48; cursor: not-allowed; }
+.chat-message, .m-message, .manual-delete, .agent-confirm, .m-block, .block, .m-page-item, .m-card, article { overflow-wrap: anywhere; min-width: 0; }
+.m-app .manual-delete { margin-top: 0; }
+.m-app .manual-delete select { flex-basis: 100%; width: 100%; }
+.m-app .manual-delete button { flex: auto; }
+.m-app .m-section-head strong { font-size: 13px; }

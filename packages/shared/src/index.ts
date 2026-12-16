@@ -14,7 +14,6 @@ export interface InboxPage {
   title: string;
   summary: string;
   tags: string[];
-  tasks: string[];
   blocks: Block[];
   created_at: string;
   updated_at: string;
@@ -50,7 +49,15 @@ export interface LoginResponse {
   access_token: string;
 }
 
+export interface Proposal {
+  id: string;
+  preview: string;
+}
+
 export interface ChatMessage {
+  tools?: string[];
+  sources?: { page_id: string; title: string; fragment: string; updated_at: string }[];
+  action?: Proposal;
   role: "user" | "assistant";
   content: string;
   id?: number;
@@ -59,11 +66,12 @@ export interface ChatMessage {
 
 export interface ChatResponse {
   reply: string;
+  action?: Proposal | null;
   model: typeof AI_MODEL;
 }
 
 export interface ApiErrorBody {
-  detail?: string;
+  detail?: unknown;
 }
 
 export class ApiError extends Error {
@@ -105,7 +113,7 @@ export function createInboxClient({ baseUrl, token, fetchImpl }: InboxClientOpti
     }
     if (!response.ok) {
       const detail = (payload as ApiErrorBody | null)?.detail;
-      throw new ApiError(detail || `HTTP ${response.status}`, response.status);
+      throw new ApiError(typeof detail === "string" ? detail : "Запрос не выполнен. Проверьте данные.", response.status);
     }
     return payload as T;
   };
@@ -155,6 +163,19 @@ export function createInboxClient({ baseUrl, token, fetchImpl }: InboxClientOpti
       );
       return data.messages;
     },
+    decide: (id: string, approve: boolean) =>
+      request<{ reply: string; page: InboxPage | null }>("/api/chat/decision", {
+        method: "POST", body: JSON.stringify({ id, approve }),
+      }),
+    deleteItem: (page: InboxPage, taskId?: string) => {
+      const task = taskId ? `/tasks/${encodeURIComponent(taskId)}` : "";
+      return request<{ ok: boolean }>(`/api/pages/${encodeURIComponent(page.id)}${task}`, {
+        method: "DELETE", body: JSON.stringify({ confirm: true, version: page.updated_at }),
+      });
+    },
+    deleteAll: () => request<{ ok: boolean }>("/api/workspace", {
+      method: "DELETE", body: JSON.stringify({ confirm: true }),
+    }),
     clearChatHistory: async () => {
       return request<{ ok: boolean }>("/api/chat/history", { method: "DELETE" });
     },

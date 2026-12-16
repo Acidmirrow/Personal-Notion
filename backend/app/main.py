@@ -10,9 +10,12 @@ from typing import Any, Literal
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, StrictBool, ConfigDict
 
-from .ai import chat, enrich
+from .ai import enrich
+from . import agent
 from .auth import (
     COOKIE_NAME,
     SESSION_TTL_S,
@@ -22,10 +25,10 @@ from .auth import (
     require_user,
 )
 from .settings import Settings
-from .store import PageStore
+from .store import Conflict, PageStore
 
 settings = Settings.load()
-store = PageStore(settings.db_path)
+store = PageStore(settings.db_path, settings.app_username)
 
 
 @asynccontextmanager
@@ -121,6 +124,7 @@ async def get_page(page_id: str, _user: str = Depends(_require_auth)) -> dict[st
 async def create_page(
     payload: CreatePageRequest, _user: str = Depends(_require_auth)
 ) -> dict[str, Any]:
+    generation = store.generation()
     try:
         enrichment = await enrich(payload.text, settings)
     except RuntimeError as exc:
@@ -130,23 +134,74 @@ async def create_page(
         summary=enrichment.summary,
         tags=enrichment.tags,
         blocks=enrichment.blocks,
+        generation=generation,
     )
     return {"page": page, "ai_mode": enrichment.mode}
 
 
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_request: Request, _exc: RequestValidationError):
+    # Не отражаем содержимое полей формы, включая данные авторизации.
+    return JSONResponse(status_code=422, content={"detail": "Проверьте обязательные поля и формат данных."})
+
+
+@app.exception_handler(Conflict)
+async def conflict(_request: Request, _exc: Conflict):
+    return JSONResponse(status_code=409, content={"detail": "Данные изменились или подтверждение устарело. Повторите запрос."})
+
+
+class ManualDelete(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    confirm: StrictBool = Field(...)
+
+
+class DeleteItem(ManualDelete):
+    version: str = Field(min_length=1, max_length=50)
+
+
+def _check_delete(payload: ManualDelete):
+    if not payload.confirm:
+        raise HTTPException(422, "Требуется подтверждение удаления")
+
+
+@app.delete("/api/workspace")
+async def reset_workspace(payload: ManualDelete, _user: str = Depends(_require_auth)):
+    _check_delete(payload)
+    store.clear_chat_messages(workspace=True)
+    return {"ok": True}
+
+
+@app.delete("/api/pages/{page_id}")
+async def delete_page(page_id: str, payload: DeleteItem, _user: str = Depends(_require_auth)):
+    _check_delete(payload)
+    store.remove(page_id, payload.version)
+    return {"ok": True}
+
+
+@app.delete("/api/pages/{page_id}/tasks/{task_id}")
+async def delete_task(page_id: str, task_id: str, payload: DeleteItem, _user: str = Depends(_require_auth)):
+    _check_delete(payload)
+    store.remove(page_id, payload.version, task_id)
+    return {"ok": True}
+
+
 @app.post("/api/chat")
 async def ai_chat(payload: ChatRequest, _user: str = Depends(_require_auth)) -> dict[str, Any]:
-    # Каноническая история хранится в SQLite и общая для web/mobile.
-    history = [
-        {"role": item["role"], "content": item["content"]}
-        for item in store.list_chat_messages(12)
-    ]
     try:
-        result = await chat(payload.message, history, settings)
+        return await agent.respond(payload.message, settings, store)
     except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    store.add_chat_exchange(payload.message, result.reply)
-    return {"reply": result.reply, "model": result.model}
+        raise HTTPException(503, "Не удалось получить ответ модели. Повторите запрос позже.") from exc
+
+
+class Decision(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    approve: StrictBool
+
+
+@app.post("/api/chat/decision")
+async def decide(payload: Decision, _user: str = Depends(_require_auth)):
+    return await agent.decide(payload.id, payload.approve, settings, store)
 
 
 @app.get("/api/chat/history")
