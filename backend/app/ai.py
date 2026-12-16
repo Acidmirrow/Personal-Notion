@@ -1,14 +1,17 @@
-"""AI-разбор входящего текста в Notion-подобные блоки."""
+"""AI-разбор входящего текста в Notion-подобные блоки и вызовы модели."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
+from . import monitoring
 from .settings import Settings
 
 AI_HEADERS = {
@@ -34,6 +37,9 @@ MOCK_TAGS = {
     "идея": "идеи",
 }
 
+_RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+Record = Callable[[dict[str, Any]], Any]
+
 
 @dataclass
 class Enrichment:
@@ -54,6 +60,79 @@ def _clean_json(text: str) -> dict[str, Any]:
     if start >= 0 and end > start:
         raw = raw[start : end + 1]
     return json.loads(raw)
+
+
+def _record_event(
+    record: Record | None,
+    *,
+    kind: str,
+    settings: Settings,
+    started: float,
+    status: str,
+    usage: Any = None,
+    tools: list[str] | None = None,
+    error_type: str | None = None,
+    retries: int = 0,
+) -> None:
+    if record is None:
+        return
+    prompt, completion, total = monitoring.usage_tokens(usage)
+    try:
+        record(
+            {
+                "kind": kind,
+                "model": settings.ai_model,
+                "status": status,
+                "prompt_tokens": prompt,
+                "completion_tokens": completion,
+                "total_tokens": total,
+                "cost_usd": monitoring.calculate_cost(settings, prompt, completion),
+                "duration_ms": int(round((time.perf_counter() - started) * 1000)),
+                "tools": tools or [],
+                "error_type": error_type,
+                "retries": retries,
+            }
+        )
+    except Exception:  # noqa: BLE001
+        # Метрики не должны ломать основной ответ.
+        pass
+
+
+def _tool_names(message: dict[str, Any]) -> list[str]:
+    names: list[str] = []
+    for call in message.get("tool_calls") or []:
+        if not isinstance(call, dict):
+            continue
+        function = call.get("function")
+        if isinstance(function, dict) and isinstance(function.get("name"), str):
+            names.append(function["name"])
+    return names
+
+
+async def _post_with_retry(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    body: dict[str, Any],
+    headers: dict[str, str],
+    retries_box: list[int],
+) -> httpx.Response:
+    for attempt in range(2):
+        try:
+            response = await client.post(url, json=body, headers=headers)
+            if response.status_code in _RETRYABLE_STATUS and attempt == 0:
+                retries_box[0] += 1
+                await asyncio.sleep(0.5)
+                continue
+            response.raise_for_status()
+            return response
+        except httpx.TransportError:
+            if attempt == 0:
+                retries_box[0] += 1
+                await asyncio.sleep(0.5)
+                continue
+            raise
+    raise RuntimeError("AI-провайдер недоступен. Повторите запрос позже.")
 
 
 def _mock(text: str) -> Enrichment:
@@ -100,9 +179,12 @@ def _blocks_from(enrichment: dict[str, Any], fallback_title: str) -> list[dict[s
     return result
 
 
-async def enrich(text: str, settings: Settings) -> Enrichment:
+async def enrich(text: str, settings: Settings, record: Record | None = None) -> Enrichment:
     if settings.ai_mock:
         return _mock(text)
+    started = time.perf_counter()
+    retries_box = [0]
+    usage: Any = None
     body = {
         "model": settings.ai_model,
         "messages": [
@@ -123,14 +205,25 @@ async def enrich(text: str, settings: Settings) -> Enrichment:
         )
     try:
         async with httpx.AsyncClient(timeout=settings.ai_timeout_s) as client:
-            response = await client.post(
-                f"{settings.ai_base_url}/chat/completions", json=body, headers=headers
+            response = await _post_with_retry(
+                client, f"{settings.ai_base_url}/chat/completions", body=body, headers=headers,
+                retries_box=retries_box,
             )
-        response.raise_for_status()
-        content = response.json()["choices"][0]["message"]["content"]
+        data = response.json()
+        usage = data.get("usage")
+        content = data["choices"][0]["message"]["content"]
         parsed = _clean_json(content)
-    except (httpx.HTTPError, KeyError, ValueError, IndexError) as exc:
+    except (httpx.HTTPError, KeyError, ValueError, IndexError, TypeError) as exc:
+        _record_event(
+            record, kind="enrich", settings=settings, started=started,
+            status="error", usage=usage, error_type=type(exc).__name__, retries=retries_box[0],
+        )
         raise RuntimeError("AI-провайдер недоступен. Повторите запрос позже.") from exc
+    else:
+        _record_event(
+            record, kind="enrich", settings=settings, started=started,
+            status="ok", usage=usage, retries=retries_box[0],
+        )
     title = str(parsed.get("title") or "Без названия").strip()[:140]
     summary = str(parsed.get("summary") or "").strip()
     tags = [str(item).strip() for item in parsed.get("tags") or [] if str(item).strip()][:6]
@@ -146,11 +239,20 @@ async def enrich(text: str, settings: Settings) -> Enrichment:
     )
 
 
-async def complete(messages: list[dict], settings: Settings, tools=None) -> dict:
+async def complete(
+    messages: list[dict],
+    settings: Settings,
+    tools=None,
+    record: Record | None = None,
+    kind: str = "chat",
+) -> dict:
     """Один ход модели. В тестовом режиме сетевых обращений нет."""
     if settings.ai_mock:
         from .offline import respond
         return respond(messages)
+    started = time.perf_counter()
+    retries_box = [0]
+    usage: Any = None
     body = {"model": settings.ai_model, "messages": messages, "temperature": 0.1,
             "max_tokens": 2400}
     if tools:
@@ -166,13 +268,24 @@ async def complete(messages: list[dict], settings: Settings, tools=None) -> dict
         )
     try:
         async with httpx.AsyncClient(timeout=settings.ai_timeout_s) as client:
-            response = await client.post(
-                f"{settings.ai_base_url}/chat/completions", json=body, headers=headers
+            response = await _post_with_retry(
+                client, f"{settings.ai_base_url}/chat/completions", body=body, headers=headers,
+                retries_box=retries_box,
             )
-        response.raise_for_status()
-        message = response.json()["choices"][0]["message"]
+        data = response.json()
+        usage = data.get("usage")
+        message = data["choices"][0]["message"]
         if not isinstance(message, dict):
             raise ValueError
-        return message
     except (httpx.HTTPError, KeyError, ValueError, IndexError, TypeError) as exc:
+        _record_event(
+            record, kind=kind, settings=settings, started=started,
+            status="error", usage=usage, error_type=type(exc).__name__, retries=retries_box[0],
+        )
         raise RuntimeError("AI-провайдер недоступен. Повторите запрос позже.") from exc
+    else:
+        _record_event(
+            record, kind=kind, settings=settings, started=started, status="ok",
+            usage=usage, tools=_tool_names(message), retries=retries_box[0],
+        )
+        return message

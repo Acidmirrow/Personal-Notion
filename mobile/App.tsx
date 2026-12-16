@@ -18,6 +18,10 @@ import {
   AI_MODEL,
   ChatMessage,
   InboxPage,
+  MonitoringAlert,
+  MonitoringReport,
+  MonitoringStatus,
+  MonitoringSummary,
   createInboxClient,
 } from "@ai-inbox/shared";
 
@@ -36,6 +40,10 @@ const toolLabels: Record<string, string> = {
   add_task: "Новая задача",
   add_tasks: "Новые задачи",
   update_task: "Правка задачи",
+  monitoring_summary: "Сводка мониторинга",
+  monitoring_requests: "Запросы мониторинга",
+  monitoring_errors: "Ошибки мониторинга",
+  monitoring_alerts: "Тревоги мониторинга",
 };
 
 export default function App() {
@@ -56,6 +64,12 @@ export default function App() {
   const [chatInput, setChatInput] = useState("");
   const [chatBusy, setChatBusy] = useState(false);
   const [chatError, setChatError] = useState("");
+  const [monitor, setMonitor] = useState<MonitoringSummary | null>(null);
+  const [monitorStatus, setMonitorStatus] = useState<MonitoringStatus | null>(null);
+  const [monitorReports, setMonitorReports] = useState<MonitoringReport[]>([]);
+  const [monitorAlerts, setMonitorAlerts] = useState<MonitoringAlert[]>([]);
+  const [monitorError, setMonitorError] = useState("");
+  const [monitorBusy, setMonitorBusy] = useState(false);
 
   const api = useMemo(() => createInboxClient({ baseUrl: apiBase, token }), [token]);
 
@@ -84,6 +98,56 @@ export default function App() {
       clearInterval(timer);
     };
   }, [api, token, chatBusy]);
+
+  useEffect(() => {
+    if (!token) return;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = async () => {
+      try {
+        const [summary, status, reports, alerts] = await Promise.all([
+          api.monitoringSummary("24h"),
+          api.monitoringStatus(),
+          api.monitoringReports(3),
+          api.monitoringAlerts(5),
+        ]);
+        if (!alive) return;
+        setMonitor(summary);
+        setMonitorStatus(status);
+        setMonitorReports(reports);
+        setMonitorAlerts(alerts);
+        setMonitorError("");
+      } catch {
+        if (alive) setMonitorError("Мониторинг пока недоступен.");
+      } finally {
+        if (alive) timer = setTimeout(() => void refresh(), 15000);
+      }
+    };
+    void refresh();
+    return () => {
+      alive = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [api, token]);
+
+  const generateMonitoringReport = async () => {
+    if (monitorBusy) return;
+    setMonitorBusy(true);
+    setMonitorError("");
+    try {
+      await api.generateMonitoringReport();
+      const [summary, status, reports, alerts] = await Promise.all([
+        api.monitoringSummary("24h"), api.monitoringStatus(),
+        api.monitoringReports(3), api.monitoringAlerts(5),
+      ]);
+      setMonitor(summary); setMonitorStatus(status);
+      setMonitorReports(reports); setMonitorAlerts(alerts);
+    } catch (err) {
+      setMonitorError(err instanceof Error ? err.message : "Не удалось сформировать сводку");
+    } finally {
+      setMonitorBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!token) return;
@@ -484,6 +548,44 @@ export default function App() {
               </View>
             </View>
           )}
+          <View style={styles.monitorCard}>
+            <View style={styles.monitorHead}>
+              <Text style={styles.sectionLabel}>МОНИТОРИНГ · PROMETHEUS</Text>
+              <Text style={styles.monitorMuted}>
+                {monitorStatus?.watcher.enabled ? "наблюдатель активен" : "наблюдатель выключен"}
+              </Text>
+            </View>
+            {monitor && (
+              <Text style={styles.monitorLine}>
+                Запросов: {monitor.requests} · ошибок: {monitor.errors} ({(monitor.error_rate * 100).toFixed(1)}%){"\n"}
+                Расход: ${monitor.cost_usd.toFixed(4)} · токенов: {monitor.total_tokens}{"\n"}
+                Среднее: {monitor.avg_duration_ms} мс · p95: {monitor.p95_duration_ms} мс
+              </Text>
+            )}
+            {!!monitor?.tools.length && (
+              <Text style={styles.monitorMuted}>
+                Инструменты: {monitor.tools.map((item) => `${item.tool} ×${item.count}`).join(", ")}
+              </Text>
+            )}
+            {!!monitorAlerts.length && (
+              <Text style={styles.monitorAlert}>
+                Тревога: {monitorAlerts[0].message}
+              </Text>
+            )}
+            {!!monitorReports[0] && (
+              <Text style={styles.monitorReport}>{monitorReports[0].text}</Text>
+            )}
+            <Pressable
+              onPress={() => void generateMonitoringReport()}
+              disabled={monitorBusy}
+              style={[styles.deleteButton, monitorBusy && styles.buttonDisabled]}
+            >
+              <Text style={styles.monitorButtonText}>
+                {monitorBusy ? "Собираю сводку…" : "Сформировать сводку"}
+              </Text>
+            </Pressable>
+            {!!monitorError && <Text style={styles.error}>{monitorError}</Text>}
+          </View>
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -539,4 +641,11 @@ const styles = StyleSheet.create({
   deleteRow: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 12 },
   deleteButton: { borderWidth: 1, borderColor: "#4a3d3d", borderRadius: 7, paddingHorizontal: 8, paddingVertical: 7 },
   deleteText: { color: "#ed9c9c", fontSize: 10 },
+  monitorCard: { backgroundColor: "#1d1c1a", borderColor: "#2d2b28", borderWidth: 1, borderRadius: 14, padding: 14, marginTop: 18 },
+  monitorHead: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 },
+  monitorMuted: { color: "#9c9387", fontSize: 10, marginTop: 4 },
+  monitorLine: { color: "#d8d4cd", fontSize: 12, lineHeight: 18, marginTop: 8 },
+  monitorAlert: { color: "#f0b5ad", backgroundColor: "#33201e", borderRadius: 7, padding: 8, fontSize: 11, marginTop: 8 },
+  monitorReport: { color: "#d9cbbb", backgroundColor: "#161412", borderRadius: 7, padding: 8, fontSize: 10, lineHeight: 15, marginTop: 8 },
+  monitorButtonText: { color: "#f2d7b4", fontSize: 11 },
 });

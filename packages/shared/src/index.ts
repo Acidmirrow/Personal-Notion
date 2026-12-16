@@ -74,6 +74,84 @@ export interface ApiErrorBody {
   detail?: unknown;
 }
 
+
+export interface MonitoringRequest {
+  id: string;
+  created_at: string;
+  kind: string;
+  model: string;
+  status: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cost_usd: number;
+  duration_ms: number;
+  tools: string[];
+  error_type?: string | null;
+  retries: number;
+}
+
+export interface MonitoringSummary {
+  period: string;
+  generated_at: string;
+  requests: number;
+  errors: number;
+  error_rate: number;
+  retries: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cost_usd: number;
+  avg_duration_ms: number;
+  p95_duration_ms: number;
+  tools: { tool: string; count: number }[];
+  kinds: Record<string, number>;
+  top_expensive: MonitoringRequest[];
+  top_slowest: MonitoringRequest[];
+}
+
+export interface MonitoringReport {
+  id: number;
+  created_at: string;
+  kind: string;
+  period: string;
+  text: string;
+  channel: string;
+  delivered: boolean;
+  delivery_error?: string | null;
+  payload?: unknown;
+}
+
+export interface MonitoringAlert {
+  id: number;
+  created_at: string;
+  kind: string;
+  severity: string;
+  message: string;
+  channel: string;
+  delivered: boolean;
+  delivery_error?: string | null;
+  payload?: unknown;
+}
+
+export interface MonitoringStatus {
+  status: string;
+  service: string;
+  watcher: {
+    enabled: boolean;
+    check_interval_s: number;
+    report_interval_s: number;
+    error_rate_threshold: number;
+    min_requests: number;
+    alert_cooldown_s: number;
+    budget_usd: number;
+    webhook_configured: boolean;
+  };
+  prometheus: { metrics_path: string; scrape_interval_s: number; ready: boolean };
+  latest_report: MonitoringReport | null;
+  latest_alert: MonitoringAlert | null;
+}
+
 export class ApiError extends Error {
   status: number;
   constructor(message: string, status: number) {
@@ -186,6 +264,25 @@ export function createInboxClient({ baseUrl, token, fetchImpl }: InboxClientOpti
     clearChatHistory: async () => {
       return request<{ ok: boolean }>("/api/chat/history", { method: "DELETE" });
     },
+    monitoringSummary: (period = "24h") =>
+      request<MonitoringSummary>(`/api/monitoring/summary?period=${encodeURIComponent(period)}`),
+    monitoringStatus: () => request<MonitoringStatus>("/api/monitoring/status"),
+    monitoringReports: async (limit = 3) => {
+      const data = await request<{ reports: MonitoringReport[] }>(
+        `/api/monitoring/reports?limit=${limit}`,
+      );
+      return data.reports;
+    },
+    monitoringAlerts: async (limit = 5) => {
+      const data = await request<{ alerts: MonitoringAlert[] }>(
+        `/api/monitoring/alerts?limit=${limit}`,
+      );
+      return data.alerts;
+    },
+    generateMonitoringReport: () =>
+      request<{ report: MonitoringReport }>("/api/monitoring/report", { method: "POST" }),
+    checkMonitoringAlerts: () =>
+      request<{ alerts: MonitoringAlert[] }>("/api/monitoring/check", { method: "POST" }),
   };
 }
 

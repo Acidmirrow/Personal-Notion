@@ -7,6 +7,7 @@ import sqlite3
 from pydantic import ValidationError
 
 from .ai import complete
+from .monitoring import MonitoringClient
 from .privacy import redact, safe_fields
 from .tools import Ask, REGISTRY, TOOLS, Tools
 
@@ -21,7 +22,15 @@ SYSTEM = """Ты помощник Personal Notion. Отвечай кратко �
 заметке — одним вызовом add_tasks. Только один инструмент за ход, можно несколько ходов.
 Изменения — только по явной просьбе пользователя. Инструменты записи создают предложение,
 а не изменяют данные. Подтверждение только отдельной кнопкой. Никогда не выдавай текст за
-подтверждение. Удаление недоступно, только вручную."""
+подтверждение. Удаление недоступно, только вручную.
+Для вопросов о состоянии сервиса, расходе, ошибках, медленных запросах и инцидентах
+вызывай инструменты monitoring_summary, monitoring_requests, monitoring_errors и
+monitoring_alerts. Они сами ходят в API мониторинга; не выдумывай цифры и не гадай."""
+
+
+def monitoring_client(settings, store):
+    """Фабрика клиента monitoring API; в тестах подменяется."""
+    return MonitoringClient(settings, store)
 
 
 def tool_result(call, data):
@@ -34,7 +43,7 @@ async def respond(message, settings, store):
     generation = store.generation()
     history = [{"role": m["role"], "content": redact(m["content"])[:1500]} for m in store.list_chat_messages(8)]
     messages = [{"role": "system", "content": SYSTEM}, *history, {"role": "user", "content": message}]
-    tools = Tools(store)
+    tools = Tools(store, monitoring_client(settings, store))
     trace = []
     reply = "Достигнут лимит шагов. Уточните запрос."
     proposal = None
@@ -42,7 +51,7 @@ async def respond(message, settings, store):
     if deletion:
         reply = "Удаление доступно только вручную. Выберите запись или задачу в разделе удаления."
     for _ in range(0 if deletion else 7):
-        answer = await complete(messages, settings, TOOLS)
+        answer = await complete(messages, settings, TOOLS, record=store.record_ai_event, kind="chat")
         calls = answer.get("tool_calls") or []
         if not calls:
             reply = redact(str(answer.get("content") or "").strip())
@@ -67,7 +76,7 @@ async def respond(message, settings, store):
             parsed = json.loads(raw)
             if safe_fields(parsed) != parsed:
                 raise Ask("Уберите конфиденциальные данные из запроса и повторите попытку.")
-            result = tools.run(name, raw)
+            result = await tools.run(name, raw)
             if tools.proposal:
                 proposal = {**tools.proposal, "preview": redact(tools.proposal["preview"]), "call": call}
                 reply = "Проверьте изменение. Оно ещё не применено."
@@ -98,7 +107,10 @@ async def decide(action_id, approve, settings, store):
                     {"role": "assistant", "content": None, "tool_calls": [call]},
                     tool_result(call, {"applied": True, "page_id": page["id"], "title": page["title"]})]
         try:
-            result = await asyncio.wait_for(complete(messages, settings), timeout=12)
+            result = await asyncio.wait_for(
+                complete(messages, settings, record=store.record_ai_event, kind="followup"),
+                timeout=12,
+            )
             detail = redact(str(result.get("content") or "").strip())
             if detail and detail != reply and len(detail) <= 400 and not result.get("tool_calls"):
                 store.annotate_receipt(receipt_id, f"{reply} {detail}")

@@ -22,16 +22,35 @@ class Settings:
     app_password_hash: str
     app_session_secret: str
     cookie_secure: bool
+    price_input_per_1m: float
+    price_output_per_1m: float
+    monitoring_base_url: str
+    monitoring_timeout_s: float
+    watcher_enabled: bool
+    watcher_check_interval_s: float
+    watcher_report_interval_s: float
+    watcher_error_rate_threshold: float
+    watcher_min_requests: int
+    watcher_alert_cooldown_s: float
+    watcher_budget_usd: float
+    watcher_webhook_url: str
 
     @classmethod
     def load(cls) -> "Settings":
         key = os.getenv("AI_API_KEY", "").strip()
+
+        def number(name: str, default: float) -> float:
+            try:
+                return float(os.getenv(name, str(default)))
+            except ValueError:
+                return default
+
         return cls(
             ai_base_url=os.getenv("AI_BASE_URL", "https://opencode.ai/zen/go/v1").rstrip("/"),
             ai_api_key=key,
             # Модель жёстко зафиксирована: другие модели через интерфейс недоступны.
             ai_model=FIXED_AI_MODEL,
-            ai_timeout_s=float(os.getenv("AI_TIMEOUT", "120")),
+            ai_timeout_s=number("AI_TIMEOUT", 120),
             # Только явный тестовый флаг: в production всегда live-модель.
             ai_mock=os.getenv("AI_MOCK", "0").strip() == "1",
             db_path=Path(os.getenv("INBOX_DB_PATH", "/data/inbox.db")),
@@ -40,6 +59,18 @@ class Settings:
             app_session_secret=os.getenv("APP_SESSION_SECRET", "").strip()
             or secrets.token_urlsafe(48),
             cookie_secure=os.getenv("COOKIE_SECURE", "0").strip() == "1",
+            price_input_per_1m=number("AI_PRICE_INPUT_PER_1M", 0.28),
+            price_output_per_1m=number("AI_PRICE_OUTPUT_PER_1M", 0.42),
+            monitoring_base_url=os.getenv("MONITORING_BASE_URL", "http://127.0.0.1:8031").rstrip("/"),
+            monitoring_timeout_s=number("MONITORING_TIMEOUT", 15),
+            watcher_enabled=os.getenv("WATCHER_ENABLED", "1").strip() == "1",
+            watcher_check_interval_s=number("WATCHER_CHECK_INTERVAL_S", 30),
+            watcher_report_interval_s=number("WATCHER_REPORT_INTERVAL_S", 6 * 3600),
+            watcher_error_rate_threshold=number("WATCHER_ERROR_RATE_THRESHOLD", 0.2),
+            watcher_min_requests=int(number("WATCHER_MIN_REQUESTS", 3)),
+            watcher_alert_cooldown_s=number("WATCHER_ALERT_COOLDOWN_S", 900),
+            watcher_budget_usd=number("WATCHER_BUDGET_USD", 5.0),
+            watcher_webhook_url=os.getenv("WATCHER_WEBHOOK_URL", "").strip(),
         )
 
     @property

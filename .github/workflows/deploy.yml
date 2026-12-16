@@ -116,6 +116,10 @@ jobs:
             "chmod +x '${VPS_PATH}/ai-inbox-server' '${VPS_PATH}/deploy/native/restart.sh' && cd '${VPS_PATH}' && AI_INBOX_APP_DIR='${VPS_PATH}' bash deploy/native/restart.sh"
       - name: Verify public health
         run: curl -fsS --retry 10 --retry-delay 2 "${INBOX_PUBLIC_URL}/api/health"
+      - name: Verify monitoring
+        run: |
+          ssh "${VPS_USER}@${VPS_HOST}" \
+            "curl -fsS --retry 10 --retry-delay 2 http://127.0.0.1:9090/-/ready >/dev/null && curl -fsS --max-time 10 http://127.0.0.1:8031/metrics | grep -q '^personal_notion_up 1$'"
 
   release:
     needs: build

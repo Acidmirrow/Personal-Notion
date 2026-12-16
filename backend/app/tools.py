@@ -3,7 +3,7 @@ import uuid
 from collections import Counter
 from copy import deepcopy
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
@@ -70,6 +70,27 @@ class EditTask(Page):
     checked: bool | None = None
 
 
+Period = Literal["15m", "1h", "6h", "24h", "7d", "30d"]
+
+
+class MonitoringSummary(Args):
+    period: Period = "24h"
+
+
+class MonitoringRequests(Args):
+    period: Period = "24h"
+    sort: Literal["cost", "duration"] = "cost"
+    limit: int = Field(default=5, ge=1, le=20)
+
+
+class MonitoringErrors(Args):
+    period: Period = "24h"
+
+
+class MonitoringAlerts(Args):
+    limit: int = Field(default=10, ge=1, le=20)
+
+
 REGISTRY = {
     "search_pages": (Query, "Найти заметки по подстроке в названии, тексте, тегах и задачах."),
     "filter_pages": (Filter, "Фильтр заметок по тегу, датам создания включительно (YYYY-MM-DD), наличию задач со статусом checked."),
@@ -82,6 +103,10 @@ REGISTRY = {
     "add_task": (AddTask, "Предложить новую задачу в заметке."),
     "add_tasks": (AddTasks, "Предложить несколько новых задач в одной заметке за один раз."),
     "update_task": (EditTask, "Предложить новое название или статус задачи. checked=true — выполнена."),
+    "monitoring_summary": (MonitoringSummary, "Получить сводку мониторинга сервиса за период через API: расход, токены, время ответа, доля ошибок, самые дорогие и медленные запросы и инструменты."),
+    "monitoring_requests": (MonitoringRequests, "Получить запросы к модели за период через API мониторинга с сортировкой по стоимости или длительности."),
+    "monitoring_errors": (MonitoringErrors, "Получить разрез ошибок модели за период через API мониторинга."),
+    "monitoring_alerts": (MonitoringAlerts, "Получить последние тревоги наблюдателя: всплеск ошибок или превышение бюджета."),
 }
 TOOLS = [{"type": "function", "function": {"name": name, "description": desc,
           "parameters": schema.model_json_schema()}} for name, (schema, desc) in REGISTRY.items()]
@@ -107,18 +132,32 @@ def matches(page, args):
 
 
 class Tools:
-    def __init__(self, store: PageStore):
+    def __init__(self, store: PageStore, monitor=None):
         self.store = store
+        self.monitor = monitor
         self.found = None
         self.ambiguous = set()
         self.opened = {}
         self.sources = []
         self.proposal = None
 
-    def run(self, name, raw):
+    async def run(self, name, raw):
         if name not in REGISTRY:
             raise Ask("Инструмент недоступен. Удалять данные можно только вручную.")
         args = REGISTRY[name][0].model_validate_json(raw)
+        if name.startswith("monitoring_"):
+            if self.monitor is None:
+                raise Ask("Мониторинг недоступен. Проверьте настройки наблюдателя.")
+            try:
+                if name == "monitoring_summary":
+                    return await self.monitor.summary(args.period)
+                if name == "monitoring_requests":
+                    return await self.monitor.requests(args.period, args.sort, args.limit)
+                if name == "monitoring_errors":
+                    return await self.monitor.errors(args.period)
+                return await self.monitor.alerts(args.limit)
+            except RuntimeError as exc:
+                raise Ask("Мониторинг недоступен. Не удалось получить метрики. Повторите запрос позже.") from exc
         if name == "rag_search":
             self.sources = self.store.retrieve(args.query)
             if not self.sources:

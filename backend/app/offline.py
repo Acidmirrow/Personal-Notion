@@ -20,6 +20,12 @@ def respond(messages):
     task = cmd.startswith(("добавь", "отметь"))
     edit = task or cmd.startswith("переименуй")
     checked = False if re.search("открыт|незаверш|невыполн", cmd) else True if "выполн" in cmd else None
+    if "requests" in result and "error_rate" in result:
+        return {"content": (
+            f'Мониторинг за {result.get("period", "24h")}: запросов {result["requests"]}, '
+            f'ошибок {result["errors"]} ({float(result["error_rate"]) * 100:.1f}%), '
+            f'расход ${float(result["cost_usd"]):.4f}, токенов {result["total_tokens"]}.'
+        )}
     if "count" in result:
         return {"content": f'Количество задач: {result["count"]}.'}
     if "sources" in result:
@@ -52,6 +58,8 @@ def respond(messages):
         return _call("create_page", title=names[0], text=text.partition(":")[2].strip())
     if edit and len(names) != 2:
         return {"content": "Уточните название заметки и изменение. Что именно нужно сделать?"}
+    if "мониторинг" in cmd or "что с сервисом" in cmd or "что сломал" in cmd or "ошибк" in cmd or "расход" in cmd:
+        return _call("monitoring_summary", period="24h")
     if "тег" in cmd and names:
         return _call("filter_pages", tag=names[0])
     if edit or cmd.startswith("найди") or (count and names):

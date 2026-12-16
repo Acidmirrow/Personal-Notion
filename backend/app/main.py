@@ -11,11 +11,11 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field, StrictBool, ConfigDict
 
 from .ai import enrich
-from . import agent
+from . import agent, monitoring
 from .auth import (
     COOKIE_NAME,
     SESSION_TTL_S,
@@ -26,14 +26,22 @@ from .auth import (
 )
 from .settings import Settings
 from .store import Conflict, PageStore
+from .watcher import Watcher
 
 settings = Settings.load()
 store = PageStore(settings.db_path, settings.app_username)
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
+async def lifespan(app_instance: FastAPI):
+    watcher = None
+    if settings.watcher_enabled:
+        watcher = Watcher(settings, store)
+        app_instance.state.watcher = watcher
+        await watcher.start()
     yield
+    if watcher is not None:
+        await watcher.stop()
 
 
 app = FastAPI(title="Personal Notion", version="0.2.0", lifespan=lifespan)
@@ -79,6 +87,107 @@ async def health() -> dict[str, Any]:
         "status": "ok",
         "service": "personal-notion",
         "ai": settings.public(),
+        "monitoring": {
+            "enabled": settings.watcher_enabled,
+            "metrics": "/metrics",
+            "webhook_configured": bool(settings.watcher_webhook_url),
+        },
+    }
+
+
+@app.get("/metrics", response_class=PlainTextResponse)
+async def metrics() -> str:
+    """Prometheus scrape endpoint: агрегаты без пользовательских текстов."""
+    return monitoring.prometheus_text(store.list_ai_events())
+
+
+def _period_start(period: str) -> str:
+    try:
+        return monitoring.parse_period(period)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Неизвестный период") from exc
+
+
+@app.get("/api/monitoring/summary")
+async def monitoring_summary(period: str = "24h", _user: str = Depends(_require_auth)) -> dict[str, Any]:
+    start = _period_start(period)
+    return monitoring.summarize(store.list_ai_events(since=start), period)
+
+
+@app.get("/api/monitoring/requests")
+async def monitoring_requests(
+    period: str = "24h",
+    sort: Literal["cost", "duration"] = "cost",
+    limit: int = 10,
+    _user: str = Depends(_require_auth),
+) -> dict[str, Any]:
+    start = _period_start(period)
+    return {
+        "period": period,
+        "sort": sort,
+        "requests": monitoring.select_requests(
+            store.list_ai_events(since=start), sort, min(max(limit, 1), 50)
+        ),
+    }
+
+
+@app.get("/api/monitoring/errors")
+async def monitoring_errors(period: str = "24h", _user: str = Depends(_require_auth)) -> dict[str, Any]:
+    start = _period_start(period)
+    return monitoring.errors_summary(store.list_ai_events(since=start), period)
+
+
+@app.get("/api/monitoring/reports")
+async def monitoring_reports(
+    limit: int = 10, _user: str = Depends(_require_auth)
+) -> dict[str, Any]:
+    return {"reports": store.list_watch_reports(min(max(limit, 1), 50))}
+
+
+@app.get("/api/monitoring/alerts")
+async def monitoring_alerts(
+    limit: int = 20, _user: str = Depends(_require_auth)
+) -> dict[str, Any]:
+    return {"alerts": store.list_watch_alerts(min(max(limit, 1), 50))}
+
+
+@app.post("/api/monitoring/report")
+async def monitoring_report_now(_user: str = Depends(_require_auth)) -> dict[str, Any]:
+    watcher = getattr(app.state, "watcher", None) or Watcher(settings, store)
+    report = await watcher.generate_report(force=True)
+    return {"report": report}
+
+
+@app.post("/api/monitoring/check")
+async def monitoring_check_now(_user: str = Depends(_require_auth)) -> dict[str, Any]:
+    watcher = getattr(app.state, "watcher", None) or Watcher(settings, store)
+    return {"alerts": await watcher.check_alerts()}
+
+
+@app.get("/api/monitoring/status")
+async def monitoring_status(_user: str = Depends(_require_auth)) -> dict[str, Any]:
+    reports = store.list_watch_reports(1)
+    alerts = store.list_watch_alerts(1)
+    return {
+        "status": "ok",
+        "service": "personal-notion",
+        "watcher": {
+            "enabled": settings.watcher_enabled,
+            "check_interval_s": settings.watcher_check_interval_s,
+            "report_interval_s": settings.watcher_report_interval_s,
+            "error_rate_threshold": settings.watcher_error_rate_threshold,
+            "min_requests": settings.watcher_min_requests,
+            "alert_cooldown_s": settings.watcher_alert_cooldown_s,
+            "budget_usd": settings.watcher_budget_usd,
+            "webhook_configured": bool(settings.watcher_webhook_url),
+        },
+        "prometheus": {
+            "metrics_path": "/metrics",
+            "scrape_interval_s": 15,
+            "ready": True,
+        },
+        "latest_report": reports[0] if reports else None,
+        "latest_alert": alerts[0] if alerts else None,
     }
 
 
@@ -130,7 +239,7 @@ async def create_page(
 ) -> dict[str, Any]:
     generation = store.generation()
     try:
-        enrichment = await enrich(payload.text, settings)
+        enrichment = await enrich(payload.text, settings, record=store.record_ai_event)
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     page = store.create(
@@ -152,7 +261,7 @@ async def create_pages(
     modes: set[str] = set()
     for item in payload.pages:
         try:
-            enrichment = await enrich(item.text, settings)
+            enrichment = await enrich(item.text, settings, record=store.record_ai_event)
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         page = store.create(

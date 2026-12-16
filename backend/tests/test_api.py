@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 os.environ["AI_MOCK"] = "1"
+os.environ["WATCHER_ENABLED"] = "0"
 os.environ["INBOX_DB_PATH"] = str(Path(tempfile.gettempdir()) / "personal_notion_test.db")
 Path(os.environ["INBOX_DB_PATH"]).unlink(missing_ok=True)
 os.environ["APP_USERNAME"] = "test-user"

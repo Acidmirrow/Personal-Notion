@@ -1,5 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { AI_MODEL, ApiError, ChatMessage, InboxClient, InboxPage } from "@ai-inbox/shared";
+import {
+  AI_MODEL,
+  ApiError,
+  ChatMessage,
+  InboxClient,
+  InboxPage,
+  MonitoringAlert,
+  MonitoringReport,
+  MonitoringStatus,
+  MonitoringSummary,
+} from "@ai-inbox/shared";
 import "./workspace.css";
 
 const labels: Record<string, string> = {
@@ -7,6 +17,8 @@ const labels: Record<string, string> = {
   count_tasks: "Подсчёт задач", rag_search: "Поиск по тексту", create_page: "Новая заметка",
   create_pages: "Новые заметки", update_page: "Правка заметки", add_task: "Новая задача",
   add_tasks: "Новые задачи", update_task: "Правка задачи",
+  monitoring_summary: "Сводка мониторинга", monitoring_requests: "Запросы мониторинга",
+  monitoring_errors: "Ошибки мониторинга", monitoring_alerts: "Тревоги мониторинга",
 };
 
 type Props = {
@@ -28,6 +40,13 @@ export function Workspace({ api, mobile, selected, busy, onPages, onReset }: Pro
   const [error, setError] = useState("");
   const [taskId, setTaskId] = useState("");
   const [target, setTarget] = useState<Target | null>(null);
+  const [monitor, setMonitor] = useState<MonitoringSummary | null>(null);
+  const [monitorStatus, setMonitorStatus] = useState<MonitoringStatus | null>(null);
+  const [monitorReports, setMonitorReports] = useState<MonitoringReport[]>([]);
+  const [monitorAlerts, setMonitorAlerts] = useState<MonitoringAlert[]>([]);
+  const [monitorError, setMonitorError] = useState("");
+  const [monitorBusy, setMonitorBusy] = useState(false);
+  const [monitorReload, setMonitorReload] = useState(0);
   const log = useRef<HTMLDivElement>(null);
   const request = useRef(0);
   const last = messages.at(-1);
@@ -65,6 +84,51 @@ export function Workspace({ api, mobile, selected, busy, onPages, onReset }: Pro
     void refresh();
     return () => { stopped = true; request.current++; window.clearTimeout(timer); };
   }, [api, locked]);
+
+  useEffect(() => {
+    if (locked) return;
+    let stopped = false;
+    let timer: number | undefined;
+    const refresh = async () => {
+      try {
+        const [summary, status, reports, alerts] = await Promise.all([
+          api.monitoringSummary("24h"),
+          api.monitoringStatus(),
+          api.monitoringReports(3),
+          api.monitoringAlerts(5),
+        ]);
+        if (stopped) return;
+        setMonitor(summary);
+        setMonitorStatus(status);
+        setMonitorReports(reports);
+        setMonitorAlerts(alerts);
+        setMonitorError("");
+      } catch {
+        if (!stopped) setMonitorError("Мониторинг пока недоступен.");
+      } finally {
+        if (!stopped) timer = window.setTimeout(refresh, 10000);
+      }
+    };
+    void refresh();
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [api, locked, monitorReload]);
+
+  const generateMonitoringReport = async () => {
+    if (monitorBusy) return;
+    setMonitorBusy(true);
+    setMonitorError("");
+    try {
+      await api.generateMonitoringReport();
+      setMonitorReload((value) => value + 1);
+    } catch (e) {
+      setMonitorError(e instanceof ApiError ? e.message : "Не удалось сформировать сводку.");
+    } finally {
+      setMonitorBusy(false);
+    }
+  };
 
   const execute = async (label: string, operation: () => Promise<string | undefined>) => {
     if (locked) return;
@@ -158,6 +222,64 @@ export function Workspace({ api, mobile, selected, busy, onPages, onReset }: Pro
         <button disabled={locked || !selected || (!!taskId && !task)} onClick={() => selected && setTarget({all: false, page: selected, taskId: task?.id, title: task?.text ?? selected.title})}>Удалить выбранное</button>
         <button disabled={locked} onClick={() => setTarget({all: true})}>Удалить всё</button>
       </>}
+    </section>
+    <section className={mobile ? "m-card monitoring-panel" : "monitoring-panel"} aria-label="Мониторинг сервиса">
+      <div className={mobile ? "m-section-head" : "ai-head"}>
+        <strong>Мониторинг · Prometheus</strong>
+        <span className={mobile ? "m-chip" : "model-pill"}>
+          {monitorStatus?.watcher.enabled ? "наблюдатель активен" : "наблюдатель выключен"}
+        </span>
+      </div>
+      {monitor && (
+        <div className="monitor-grid">
+          <div><span>Запросов</span><b>{monitor.requests}</b></div>
+          <div><span>Ошибки</span><b>{monitor.errors} · {(monitor.error_rate * 100).toFixed(1)}%</b></div>
+          <div><span>Расход</span><b>${monitor.cost_usd.toFixed(4)}</b></div>
+          <div><span>Токены</span><b>{monitor.total_tokens}</b></div>
+          <div><span>Среднее</span><b>{monitor.avg_duration_ms} мс</b></div>
+          <div><span>p95</span><b>{monitor.p95_duration_ms} мс</b></div>
+        </div>
+      )}
+      {!!monitor?.tools.length && (
+        <p className="monitor-tools">
+          Инструменты: {monitor.tools.map((item) => `${item.tool} ×${item.count}`).join(", ")}
+        </p>
+      )}
+      {!!monitor?.top_expensive.length && (
+        <details className="monitor-details">
+          <summary>Самые дорогие и медленные запросы</summary>
+          <ul>
+            {monitor.top_expensive.map((request) => (
+              <li key={request.id}>
+                {request.kind} · ${request.cost_usd.toFixed(4)} · {request.total_tokens} ток. · {request.duration_ms} мс
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {!!monitorAlerts.length && (
+        <div className="monitor-alerts">
+          <strong>Тревоги</strong>
+          {monitorAlerts.slice(0, 3).map((alert) => (
+            <p key={alert.id}>{alert.created_at} · {alert.message}</p>
+          ))}
+        </div>
+      )}
+      {monitorReports[0] && (
+        <pre className="monitor-report">{monitorReports[0].text}</pre>
+      )}
+      <div className="monitor-actions">
+        <button disabled={locked || monitorBusy} onClick={() => void generateMonitoringReport()}>
+          {monitorBusy ? "Собираю сводку…" : "Сформировать сводку"}
+        </button>
+        {monitorStatus && (
+          <span className="monitor-muted">
+            отчёт каждые {Math.round(monitorStatus.watcher.report_interval_s / 3600)} ч · бюджет ${monitorStatus.watcher.budget_usd}
+            {monitorStatus.watcher.webhook_configured ? " · webhook настроен" : " · канал: приложение"}
+          </span>
+        )}
+      </div>
+      {monitorError && <p className={mobile ? "m-error" : "error"} role="alert">{monitorError}</p>}
     </section>
   </>;
 }

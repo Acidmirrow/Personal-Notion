@@ -69,6 +69,34 @@ class PageStore:
             connection.execute("""CREATE TABLE IF NOT EXISTS proposals (
                 id TEXT PRIMARY KEY, owner TEXT UNIQUE, message_id INTEGER, expires INTEGER,
                 page_id TEXT, preview TEXT, payload TEXT)""")
+            connection.execute("""CREATE TABLE IF NOT EXISTS ai_events (
+                id TEXT PRIMARY KEY, created_at TEXT NOT NULL, owner TEXT NOT NULL,
+                kind TEXT NOT NULL, model TEXT NOT NULL, status TEXT NOT NULL,
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                completion_tokens INTEGER NOT NULL DEFAULT 0,
+                total_tokens INTEGER NOT NULL DEFAULT 0,
+                cost_usd REAL NOT NULL DEFAULT 0,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                tools TEXT NOT NULL DEFAULT '[]',
+                error_type TEXT, retries INTEGER NOT NULL DEFAULT 0,
+                request_id TEXT)""")
+            connection.execute("""CREATE INDEX IF NOT EXISTS idx_ai_events_owner_time
+                ON ai_events(owner, created_at)""")
+            connection.execute("""CREATE TABLE IF NOT EXISTS watch_reports (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL,
+                created_at TEXT NOT NULL, kind TEXT NOT NULL, period TEXT NOT NULL,
+                text TEXT NOT NULL, payload TEXT NOT NULL DEFAULT '{}',
+                channel TEXT NOT NULL DEFAULT 'in_app', delivered INTEGER NOT NULL DEFAULT 0,
+                delivery_error TEXT)""")
+            connection.execute("""CREATE TABLE IF NOT EXISTS watch_alerts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL,
+                created_at TEXT NOT NULL, kind TEXT NOT NULL, severity TEXT NOT NULL,
+                message TEXT NOT NULL, payload TEXT NOT NULL DEFAULT '{}',
+                channel TEXT NOT NULL DEFAULT 'in_app', delivered INTEGER NOT NULL DEFAULT 0,
+                delivery_error TEXT)""")
+            connection.execute("""CREATE TABLE IF NOT EXISTS watch_state (
+                owner TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+                PRIMARY KEY(owner, key))""")
             connection.execute("""CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
                 owner UNINDEXED, page_id UNINDEXED, title, fragment, tokenize='unicode61')""")
             for row in connection.execute("""SELECT * FROM pages WHERE owner=? AND id NOT IN
@@ -285,6 +313,158 @@ class PageStore:
             "content": row["content"],
             "created_at": row["created_at"],
         }
+
+    # ---------- мониторинг и наблюдатель ----------
+
+    def record_ai_event(self, event: dict[str, Any]) -> dict[str, Any]:
+        """Сохранить служебные метрики одного запроса к модели (без текста)."""
+        tools = event.get("tools") or []
+        if not isinstance(tools, list):
+            tools = []
+        row = {
+            "id": str(event.get("id") or uuid.uuid4().hex),
+            "created_at": str(event.get("created_at") or _now()),
+            "kind": str(event.get("kind") or "chat")[:40],
+            "model": str(event.get("model") or "")[:120],
+            "status": str(event.get("status") or "ok")[:20],
+            "prompt_tokens": max(0, int(event.get("prompt_tokens") or 0)),
+            "completion_tokens": max(0, int(event.get("completion_tokens") or 0)),
+            "total_tokens": max(0, int(event.get("total_tokens") or 0)),
+            "cost_usd": max(0.0, float(event.get("cost_usd") or 0.0)),
+            "duration_ms": max(0, int(event.get("duration_ms") or 0)),
+            "tools": json.dumps([str(t)[:80] for t in tools], ensure_ascii=False),
+            "error_type": (str(event.get("error_type"))[:80] if event.get("error_type") else None),
+            "retries": max(0, int(event.get("retries") or 0)),
+            "request_id": (str(event.get("request_id"))[:64] if event.get("request_id") else None),
+        }
+        with self._write() as db:
+            db.execute(
+                """INSERT INTO ai_events
+                   (id, created_at, owner, kind, model, status, prompt_tokens,
+                    completion_tokens, total_tokens, cost_usd, duration_ms, tools,
+                    error_type, retries, request_id)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    row["id"], row["created_at"], self.owner, row["kind"], row["model"],
+                    row["status"], row["prompt_tokens"], row["completion_tokens"],
+                    row["total_tokens"], row["cost_usd"], row["duration_ms"],
+                    row["tools"], row["error_type"], row["retries"], row["request_id"],
+                ),
+            )
+        return {**row, "tools": tools}
+
+    def list_ai_events(self, *, since: str | None = None, limit: int = 5000) -> list[dict[str, Any]]:
+        with self._connect() as db:
+            if since:
+                rows = db.execute(
+                    """SELECT * FROM ai_events WHERE owner=? AND created_at>=?
+                       ORDER BY created_at ASC LIMIT ?""",
+                    (self.owner, since, max(1, int(limit))),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT * FROM ai_events WHERE owner=? ORDER BY created_at ASC LIMIT ?",
+                    (self.owner, max(1, int(limit))),
+                ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["tools"] = json.loads(item.get("tools") or "[]")
+            except ValueError:
+                item["tools"] = []
+            result.append(item)
+        return result
+
+    def add_watch_report(
+        self,
+        *,
+        kind: str,
+        period: str,
+        text: str,
+        payload: dict[str, Any],
+        channel: str = "in_app",
+        delivered: bool = False,
+        delivery_error: str | None = None,
+    ) -> dict[str, Any]:
+        with self._write() as db:
+            cursor = db.execute(
+                """INSERT INTO watch_reports
+                   (owner, created_at, kind, period, text, payload, channel, delivered, delivery_error)
+                   VALUES (?,?,?,?,?,?,?,?,?)""",
+                (
+                    self.owner, _now(), kind, period, text, json.dumps(payload, ensure_ascii=False),
+                    channel, int(bool(delivered)), delivery_error,
+                ),
+            )
+            row = db.execute("SELECT * FROM watch_reports WHERE id=?", (cursor.lastrowid,)).fetchone()
+        return self._watch_row(row)
+
+    def list_watch_reports(self, limit: int = 20) -> list[dict[str, Any]]:
+        with self._connect() as db:
+            rows = db.execute(
+                """SELECT * FROM watch_reports WHERE owner=? ORDER BY id DESC LIMIT ?""",
+                (self.owner, min(max(1, int(limit)), 100)),
+            ).fetchall()
+        return [self._watch_row(row) for row in rows]
+
+    def add_watch_alert(
+        self,
+        *,
+        kind: str,
+        severity: str,
+        message: str,
+        payload: dict[str, Any],
+        channel: str = "in_app",
+        delivered: bool = False,
+        delivery_error: str | None = None,
+    ) -> dict[str, Any]:
+        with self._write() as db:
+            cursor = db.execute(
+                """INSERT INTO watch_alerts
+                   (owner, created_at, kind, severity, message, payload, channel, delivered, delivery_error)
+                   VALUES (?,?,?,?,?,?,?,?,?)""",
+                (
+                    self.owner, _now(), kind, severity, message,
+                    json.dumps(payload, ensure_ascii=False), channel,
+                    int(bool(delivered)), delivery_error,
+                ),
+            )
+            row = db.execute("SELECT * FROM watch_alerts WHERE id=?", (cursor.lastrowid,)).fetchone()
+        return self._watch_row(row)
+
+    def list_watch_alerts(self, limit: int = 20) -> list[dict[str, Any]]:
+        with self._connect() as db:
+            rows = db.execute(
+                """SELECT * FROM watch_alerts WHERE owner=? ORDER BY id DESC LIMIT ?""",
+                (self.owner, min(max(1, int(limit)), 100)),
+            ).fetchall()
+        return [self._watch_row(row) for row in rows]
+
+    def get_watch_state(self, key: str) -> str | None:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT value FROM watch_state WHERE owner=? AND key=?", (self.owner, key)
+            ).fetchone()
+        return str(row["value"]) if row else None
+
+    def set_watch_state(self, key: str, value: str) -> None:
+        with self._write() as db:
+            db.execute(
+                """INSERT INTO watch_state(owner, key, value) VALUES (?,?,?)
+                   ON CONFLICT(owner, key) DO UPDATE SET value=excluded.value""",
+                (self.owner, key, value),
+            )
+
+    @staticmethod
+    def _watch_row(row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        try:
+            item["payload"] = json.loads(item.get("payload") or "{}")
+        except ValueError:
+            item["payload"] = {}
+        item["delivered"] = bool(item.get("delivered"))
+        return item
 
     @staticmethod
     def _row(row: sqlite3.Row) -> dict[str, Any]:

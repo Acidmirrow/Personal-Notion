@@ -83,6 +83,56 @@ mobile (Expo) ────┘   types + client │   ├─ SQLite (/data/inbox.
 работает из обоих слоёв. Мобильный фронт — отдельная Vite-страница, собирается вместе с
 web (`web/dist/mobile.html`) и доступна в production по `/mobile.html`.
 
+## Мониторинг и агент-наблюдатель (урок 33)
+
+Каждый запрос к модели (разбор заметки, ход агента, follow-up после подтверждения)
+оставляет служебную запись в SQLite `ai_events`: модель, вид запроса, токены, расчётная
+стоимость, время ответа, вызванные инструменты, тип ошибки и число повторных попыток.
+Тексты заметок, сообщений и ключи в метрики не попадают.
+
+- **Prometheus** устанавливается нативный бинарник в `$APP_DIR/monitoring` скриптом
+  `deploy/native/start_monitoring.sh` и запускается вместе с сервисом из `restart.sh`
+  (включая `@reboot`). Слушает только `127.0.0.1:9090`, scrape-цель — `127.0.0.1:8031/metrics`.
+  Конфиг — `deploy/native/monitoring/prometheus.yml.tmpl`; Docker, sudo и pip не нужны.
+- **`/metrics`** отдаёт Prometheus-метрики: `personal_notion_ai_requests_total`,
+  `personal_notion_ai_tokens_total`, `personal_notion_ai_cost_usd_total`,
+  `personal_notion_ai_duration_seconds` (histogram), `personal_notion_ai_tool_calls_total`,
+  `personal_notion_ai_errors_total`, `personal_notion_ai_retries_total`.
+- **Monitoring API** (требует авторизацию):
+  `GET /api/monitoring/summary?period=24h` — сводка: запросы, ошибки, доля ошибок,
+  повторы, токены, стоимость, среднее/p95 время, инструменты, топ дорогих и медленных;
+  `GET /api/monitoring/requests?period=24h&sort=cost|duration&limit=10`;
+  `GET /api/monitoring/errors?period=24h`; `GET /api/monitoring/alerts`,
+  `GET /api/monitoring/reports`, `GET /api/monitoring/status`;
+  `POST /api/monitoring/report` — сформировать сводку сейчас;
+  `POST /api/monitoring/check` — проверить тревоги сейчас.
+  Периоды: `15m`, `1h`, `6h`, `24h`, `7d`, `30d`.
+- **Watcher** — фоновая asyncio-задача внутри FastAPI. Он сам ходит в monitoring API по
+  HTTP и по расписанию (по умолчанию раз в 6 часов, `WATCHER_REPORT_INTERVAL_S`) сохраняет
+  сводку и отправляет её в канал. Канал по умолчанию — панель «Мониторинг» в вебе и
+  мобильном фронте; если задан `WATCHER_WEBHOOK_URL`, тот же текст отправляется
+  POST-запросом `{"text": "..."}` (Slack-совместимый webhook).
+- **Тревоги** проверяются каждые 30 секунд (`WATCHER_CHECK_INTERVAL_S`): всплеск ошибок
+  (не меньше `WATCHER_MIN_REQUESTS` запросов за 15 минут и доля ошибок не ниже
+  `WATCHER_ERROR_RATE_THRESHOLD`, по умолчанию 20%) и превышение бюджета
+  (`WATCHER_BUDGET_USD`, по умолчанию $5 за 24 часа). Есть cooldown
+  `WATCHER_ALERT_COOLDOWN_S` (900 секунд), чтобы не дублировать тревоги.
+- **Агент** получил инструменты `monitoring_summary`, `monitoring_requests`,
+  `monitoring_errors`, `monitoring_alerts`; они обращаются к monitoring API, а не к базе
+  напрямую. Примеры вопросов: «Что с сервисом?», «Сколько потратили за сутки?»,
+  «Какие запросы самые медленные?», «Что сломалось?». Ответ строится по цифрам API.
+- **Проверка «сломайте намеренно»**: локально в тестах ошибка провайдера записывается
+  как `status=error` с `error_type` и `retries`; watcher формирует тревогу `error_spike`,
+  а инструмент `monitoring_errors` возвращает разрез по типам ошибок. В production для
+  проверки можно временно ухудшить доступность провайдера или настроить порог, не меняя
+  секреты в клиенте.
+
+Переменные окружения мониторинга (значения — только в server-side `.env` на VPS):
+`WATCHER_ENABLED`, `MONITORING_BASE_URL`, `WATCHER_CHECK_INTERVAL_S`,
+`WATCHER_REPORT_INTERVAL_S`, `WATCHER_ERROR_RATE_THRESHOLD`, `WATCHER_MIN_REQUESTS`,
+`WATCHER_ALERT_COOLDOWN_S`, `WATCHER_BUDGET_USD`, `WATCHER_WEBHOOK_URL`,
+`AI_PRICE_INPUT_PER_1M`, `AI_PRICE_OUTPUT_PER_1M`.
+
 ## Структура
 
 ```text
@@ -90,7 +140,7 @@ backend/              # FastAPI, SQLite, AI-разбор, pytest
 web/                  # Vite + React
 mobile/               # Expo + React Native
 packages/shared/      # общие TypeScript-типы и createInboxClient
-deploy/native/        # restart.sh для VPS без Docker
+deploy/native/        # restart.sh, start_monitoring.sh и конфиг Prometheus для VPS без Docker
 .github/workflows/    # deploy.yml: build + SSH → VPS
 ```
 
@@ -112,6 +162,15 @@ deploy/native/        # restart.sh для VPS без Docker
 | GET | `/api/pages` | список страниц (нужна авторизация) |
 | GET | `/api/pages/{id}` | одна страница с блоками (нужна авторизация) |
 | POST | `/api/pages` | AI-разбор текста и создание страницы (нужна авторизация) |
+| GET | `/metrics` | Prometheus-метрики сервиса (без пользовательских текстов) |
+| GET | `/api/monitoring/summary` | сводка мониторинга за период (нужна авторизация) |
+| GET | `/api/monitoring/requests` | запросы к модели, сортировка по цене/времени |
+| GET | `/api/monitoring/errors` | ошибки модели по типам и последние ошибки |
+| GET | `/api/monitoring/alerts` | тревоги наблюдателя |
+| GET | `/api/monitoring/reports` | сводки наблюдателя |
+| GET | `/api/monitoring/status` | состояние watcher/Prometheus и последние отчёты |
+| POST | `/api/monitoring/report` | сформировать сводку сейчас |
+| POST | `/api/monitoring/check` | проверить тревоги сейчас |
 
 `POST /api/pages`:
 
@@ -149,8 +208,8 @@ GitHub Actions workflow `.github/workflows/deploy.yml` запускается н
 1. собирает web, mobile bundle и автономный Linux-бинарник backend (PyInstaller);
 2. копирует бинарник, `web/dist` и `deploy/native/` по SSH;
 3. проверяет наличие server-side `.env` (не перезаписывает ключ и пароль);
-4. запускает `deploy/native/restart.sh` (порт `8031`, cron `@reboot`);
-5. проверяет `<INBOX_PUBLIC_URL>/api/health`.
+4. запускает `deploy/native/restart.sh` (порт `8031`, cron `@reboot`) и `start_monitoring.sh` (Prometheus на `127.0.0.1:9090`);
+5. проверяет `<INBOX_PUBLIC_URL>/api/health` и готовность Prometheus/`/metrics`.
 
 Secrets репозитория (только доступ к VPS и публичный URL):
 

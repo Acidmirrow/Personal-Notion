@@ -33,6 +33,7 @@ def test_fts_scope_and_migration(tmp_path):
 @pytest.fixture
 def api(tmp_path, monkeypatch):
     monkeypatch.setenv("AI_MOCK", "1")
+    monkeypatch.setenv("WATCHER_ENABLED", "0")
     monkeypatch.setenv("INBOX_DB_PATH", str(tmp_path / "test.db"))
     from app import main
     from app.settings import Settings
@@ -323,7 +324,7 @@ def test_safe_validation_and_no_replay_after_failure(api, monkeypatch):
     with pytest.raises(Conflict):
         PageStore(db.path, "b").decide(action["id"], True)
     from app import agent
-    async def unavailable(*args):
+    async def unavailable(*args, **kwargs):
         raise RuntimeError("private-detail")
     monkeypatch.setattr(agent, "complete", unavailable)
     assert decide(client, action).status_code == 200 and len(db.list_pages()) == 1
