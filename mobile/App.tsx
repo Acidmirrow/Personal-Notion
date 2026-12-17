@@ -18,6 +18,7 @@ import {
   AI_MODEL,
   ChatMessage,
   InboxPage,
+  MeasurementReport,
   MonitoringAlert,
   MonitoringReport,
   MonitoringStatus,
@@ -70,6 +71,10 @@ export default function App() {
   const [monitorAlerts, setMonitorAlerts] = useState<MonitoringAlert[]>([]);
   const [monitorError, setMonitorError] = useState("");
   const [monitorBusy, setMonitorBusy] = useState(false);
+  const [measurement, setMeasurement] = useState<MeasurementReport | null>(null);
+  const [measureBusy, setMeasureBusy] = useState(false);
+  const [measureError, setMeasureError] = useState("");
+  const [tab, setTab] = useState<"capture" | "notes" | "assistant" | "monitoring">("capture");
 
   const api = useMemo(() => createInboxClient({ baseUrl: apiBase, token }), [token]);
 
@@ -129,6 +134,19 @@ export default function App() {
       if (timer) clearTimeout(timer);
     };
   }, [api, token]);
+
+  const runMeasurements = async () => {
+    if (measureBusy) return;
+    setMeasureBusy(true);
+    setMeasureError("");
+    try {
+      setMeasurement(await api.monitoringMeasure());
+    } catch (err) {
+      setMeasureError(err instanceof Error ? err.message : "Не удалось выполнить замеры");
+    } finally {
+      setMeasureBusy(false);
+    }
+  };
 
   const generateMonitoringReport = async () => {
     if (monitorBusy) return;
@@ -395,8 +413,24 @@ export default function App() {
             </Pressable>
           </View>
           <Text style={styles.caption}>Модель: {AI_MODEL} · ключ остаётся на сервере</Text>
+          <View style={styles.tabsRow}>
+            {([
+              ["capture", "Внести"],
+              ["notes", "Заметки"],
+              ["assistant", "Помощник"],
+              ["monitoring", "Мониторинг"],
+            ] as const).map(([key, label]) => (
+              <Pressable
+                key={key}
+                onPress={() => setTab(key)}
+                style={[styles.tabButton, key === "monitoring" && styles.tabQuiet, tab === key && styles.tabActive]}
+              >
+                <Text style={[styles.tabText, tab === key && styles.tabTextActive]}>{label}</Text>
+              </Pressable>
+            ))}
+          </View>
 
-          <View style={styles.capture}>
+          {tab === "capture" && <View style={styles.capture}>
             <TextInput
               value={text}
               onChangeText={setText}
@@ -416,10 +450,10 @@ export default function App() {
                 <Text style={styles.buttonText}>Разобрать в Inbox</Text>
               )}
             </Pressable>
-          </View>
+          </View>}
           {!!error && <Text style={styles.error}>{error}</Text>}
 
-          <View style={styles.chatBox}>
+          {tab === "assistant" && <View style={styles.chatBox}>
             <Text style={styles.sectionLabel}>AI-ЧАТ · {AI_MODEL}</Text>
             {chatMessages.map((message, index) => (
               <View key={`${message.role}-${index}`} style={styles.chatMessage}>
@@ -483,8 +517,9 @@ export default function App() {
               )}
             </Pressable>
             {!!chatError && <Text style={styles.error}>{chatError}</Text>}
-          </View>
+          </View>}
 
+          {tab === "notes" && <>
           <Text style={styles.sectionLabel}>INBOX · {pages.length}</Text>
           <FlatList
             data={pages}
@@ -548,7 +583,8 @@ export default function App() {
               </View>
             </View>
           )}
-          <View style={styles.monitorCard}>
+          </>}
+          {tab === "monitoring" && <View style={styles.monitorCard}>
             <View style={styles.monitorHead}>
               <Text style={styles.sectionLabel}>МОНИТОРИНГ · PROMETHEUS</Text>
               <Text style={styles.monitorMuted}>
@@ -584,8 +620,26 @@ export default function App() {
                 {monitorBusy ? "Собираю сводку…" : "Сформировать сводку"}
               </Text>
             </Pressable>
+            <Pressable
+              onPress={() => void runMeasurements()}
+              disabled={measureBusy}
+              style={[styles.deleteButton, measureBusy && styles.buttonDisabled]}
+            >
+              <Text style={styles.monitorButtonText}>
+                {measureBusy ? "Измеряю…" : "Замерить"}
+              </Text>
+            </Pressable>
+            {measurement && (
+              <Text style={styles.monitorLine}>
+                Замеры: {measurement.current.requests} запросов · ошибок {measurement.current.errors}{"\n"}
+                $/запрос: было ${measurement.comparison.cost_per_request_before.toFixed(6)} → стало ${measurement.comparison.cost_per_request_after.toFixed(6)}{"\n"}
+                Кэш: {measurement.checks.cache.hits} попаданий · экономия ${measurement.checks.cache.saved_cost_usd.toFixed(4)}{"\n"}
+                Очередь: avg {measurement.checks.reliability.avg_queue_ms} / max {measurement.checks.reliability.max_queue_ms} мс
+              </Text>
+            )}
+            {!!measureError && <Text style={styles.error}>{measureError}</Text>}
             {!!monitorError && <Text style={styles.error}>{monitorError}</Text>}
-          </View>
+          </View>}
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -648,4 +702,10 @@ const styles = StyleSheet.create({
   monitorAlert: { color: "#f0b5ad", backgroundColor: "#33201e", borderRadius: 7, padding: 8, fontSize: 11, marginTop: 8 },
   monitorReport: { color: "#d9cbbb", backgroundColor: "#161412", borderRadius: 7, padding: 8, fontSize: 10, lineHeight: 15, marginTop: 8 },
   monitorButtonText: { color: "#f2d7b4", fontSize: 11 },
+  tabsRow: { flexDirection: "row", flexWrap: "wrap", gap: 4, backgroundColor: "#1d1c1a", borderColor: "#2d2b28", borderWidth: 1, borderRadius: 10, padding: 4, marginTop: 4 },
+  tabButton: { borderRadius: 7, paddingHorizontal: 10, paddingVertical: 7 },
+  tabActive: { backgroundColor: "#2c2722" },
+  tabQuiet: { marginLeft: "auto" },
+  tabText: { color: "#8f8a82", fontSize: 11 },
+  tabTextActive: { color: "#f2a65a", fontWeight: "600" },
 });

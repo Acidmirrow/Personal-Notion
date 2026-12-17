@@ -113,6 +113,37 @@ export interface MonitoringSummary {
   cache: { hits: number; saved_tokens: number; saved_cost_usd: number; entries: number };
 }
 
+export interface MeasurementReport {
+  period: string;
+  generated_at: string;
+  baseline_day33: {
+    period: string; requests: number; errors: number; error_rate: number;
+    retries: number; total_tokens: number; cost_usd: number;
+    avg_duration_ms: number; p95_duration_ms: number; captured_at: string;
+  };
+  current: {
+    requests: number; errors: number; error_rate: number; retries: number;
+    total_tokens: number; cost_usd: number; avg_duration_ms: number;
+    p95_duration_ms: number; avg_queue_ms: number; max_queue_ms: number;
+    cache: { hits: number; saved_tokens: number; saved_cost_usd: number; entries: number };
+  };
+  limits: LimitsStatus;
+  models: Record<string, number>;
+  checks: {
+    cache: { enabled: boolean; hits: number; saved_cost_usd: number; saved_tokens: number };
+    cheap_model: { model: string; requests: number; configured: boolean };
+    prompt: { version: string; blocks_removed: boolean };
+    limits: { user_daily_limit: number; daily_budget_usd: number };
+    reliability: { errors: number; error_rate: number; retries: number; avg_queue_ms: number; max_queue_ms: number };
+  };
+  comparison: {
+    cost_per_request_before: number;
+    cost_per_request_after: number;
+    delta_pct: number | null;
+    note: string;
+  };
+}
+
 export interface LimitsStatus {
   user_requests_today: number;
   user_daily_limit: number;
@@ -282,6 +313,8 @@ export function createInboxClient({ baseUrl, token, fetchImpl }: InboxClientOpti
       request<MonitoringSummary>(`/api/monitoring/summary?period=${encodeURIComponent(period)}`),
     monitoringStatus: () => request<MonitoringStatus>("/api/monitoring/status"),
     limitsStatus: () => request<LimitsStatus>("/api/limits/status"),
+    monitoringMeasure: () =>
+      request<MeasurementReport>("/api/monitoring/measure", { method: "POST" }),
     monitoringReports: async (limit = 3) => {
       const data = await request<{ reports: MonitoringReport[] }>(
         `/api/monitoring/reports?limit=${limit}`,

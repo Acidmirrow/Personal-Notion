@@ -11,6 +11,8 @@ const apiBase =
   (import.meta.env.DEV ? "http://localhost:8031" : "");
 const TOKEN_KEY = "pn_access_token";
 
+type Tab = "capture" | "notes" | "assistant" | "monitoring";
+
 export default function MobileApp() {
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) ?? "");
   const [checking, setChecking] = useState(true);
@@ -24,8 +26,8 @@ export default function MobileApp() {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-
   const [mode, setMode] = useState("connect");
+  const [tab, setTab] = useState<Tab>("capture");
 
   const api = useMemo(() => createInboxClient({ baseUrl: apiBase, token }), [token]);
   const publicApi = useMemo(() => createInboxClient({ baseUrl: apiBase }), []);
@@ -99,6 +101,7 @@ export default function MobileApp() {
     setPages([]);
     setSelected(null);
     setText("");
+    setTab("capture");
   };
 
   const submit = async () => {
@@ -173,6 +176,22 @@ export default function MobileApp() {
     );
   }
 
+  const workspaceProps = {
+    mobile: true,
+    api,
+    busy,
+    selected,
+    onPages: (items: InboxPage[], focus?: string) => {
+      setPages(items);
+      setSelected((current) => items.find((p) => p.id === (focus ?? current?.id)) ?? items[0] ?? null);
+    },
+    onReset: () => {
+      setText("");
+      setSelected(null);
+      setPages([]);
+    },
+  };
+
   return (
     <div className="m-app">
       <header className="m-head">
@@ -191,69 +210,107 @@ export default function MobileApp() {
         <span className="m-dot" /> {mode} · {AI_MODEL}
       </div>
 
-      <section className="m-card">
-        <label className="m-label">Новая запись в inbox</label>
-        <textarea
-          value={text}
-          onChange={(event) => setText(event.target.value)}
-          placeholder="Заметка, встреча или задачи… Несколько заметок разделяйте строкой ---"
-          rows={4}
-        />
-        <button className="m-primary" onClick={() => void submit()} disabled={busy || !text.trim()}>
-          {busy ? "AI разбирает…" : "Разобрать в Inbox"}
+      <div className="m-tabs" role="tablist" aria-label="Разделы Personal Notion">
+        <button
+          className={`m-tab ${tab === "capture" ? "active" : ""}`}
+          role="tab"
+          aria-selected={tab === "capture"}
+          onClick={() => setTab("capture")}
+        >
+          Внести
         </button>
-        {error && <p className="m-error">{error}</p>}
-      </section>
+        <button
+          className={`m-tab ${tab === "notes" ? "active" : ""}`}
+          role="tab"
+          aria-selected={tab === "notes"}
+          onClick={() => setTab("notes")}
+        >
+          Заметки
+        </button>
+        <button
+          className={`m-tab ${tab === "assistant" ? "active" : ""}`}
+          role="tab"
+          aria-selected={tab === "assistant"}
+          onClick={() => setTab("assistant")}
+        >
+          Помощник
+        </button>
+        <button
+          className={`m-tab quiet ${tab === "monitoring" ? "active" : ""}`}
+          role="tab"
+          aria-selected={tab === "monitoring"}
+          onClick={() => setTab("monitoring")}
+        >
+          Мониторинг
+        </button>
+      </div>
 
-      <Workspace mobile
-        api={api} busy={busy} selected={selected}
-        onPages={(items, focus) => {
-          setPages(items);
-          setSelected(current => items.find(p => p.id === (focus ?? current?.id)) ?? items[0] ?? null);
-        }}
-        onReset={() => { setText(""); setSelected(null); setPages([]); }}
-      />
-
-      <section>
-        <div className="m-section-head">
-          <label className="m-label">INBOX · {pages.length}</label>
-          {checking && <span className="m-muted">загрузка…</span>}
-        </div>
-        <div className="m-pages">
-          {pages.map((page) => (
-            <button
-              key={page.id}
-              className={`m-page-item ${selected?.id === page.id ? "active" : ""}`}
-              onClick={() => setSelected(page)}
-            >
-              <strong>{page.title}</strong>
-              <small>{page.summary || "Без описания"}</small>
-            </button>
-          ))}
-          {!pages.length && !checking && <p className="m-muted">Пока пусто.</p>}
-        </div>
-      </section>
-
-      {selected && (
-        <article className="m-card m-detail">
-          <div className="m-tags">
-            {selected.tags.map((tag) => (
-              <span key={tag}>{tag}</span>
-            ))}
-          </div>
-          <h2>{selected.title}</h2>
-          {selected.blocks.map((block) => (
-            <div key={block.id} className="m-block">
-              {block.type === "heading" && <h3>{block.text}</h3>}
-              {block.type === "paragraph" && <p>{block.text}</p>}
-              {block.type === "task" && <div className="m-task">{block.checked ? "☑" : "☐"} {block.text}</div>}
-            </div>
-          ))}
-          <div className="m-page-foot">
-            {selected.blocks.filter((block) => block.type === "task").length} задач · общий backend
-          </div>
-        </article>
+      {tab === "capture" && (
+        <section className="m-card">
+          <label className="m-label">Новая запись в inbox</label>
+          <textarea
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            placeholder="Заметка, встреча или задачи… Несколько заметок разделяйте строкой ---"
+            rows={5}
+          />
+          <button className="m-primary" onClick={() => void submit()} disabled={busy || !text.trim()}>
+            {busy ? "AI разбирает…" : "Разобрать в Inbox"}
+          </button>
+          {error && <p className="m-error">{error}</p>}
+        </section>
       )}
+
+      {tab === "notes" && (
+        <>
+          <section>
+            <div className="m-section-head">
+              <label className="m-label">INBOX · {pages.length}</label>
+              {checking && <span className="m-muted">загрузка…</span>}
+            </div>
+            <div className="m-pages">
+              {pages.map((page) => (
+                <button
+                  key={page.id}
+                  className={`m-page-item ${selected?.id === page.id ? "active" : ""}`}
+                  onClick={() => setSelected(page)}
+                >
+                  <strong>{page.title}</strong>
+                  <small>{page.summary || "Без описания"}</small>
+                </button>
+              ))}
+              {!pages.length && !checking && <p className="m-muted">Пока пусто.</p>}
+            </div>
+          </section>
+
+          {selected && (
+            <article className="m-card m-detail">
+              <div className="m-tags">
+                {selected.tags.map((tag) => (
+                  <span key={tag}>{tag}</span>
+                ))}
+              </div>
+              <h2>{selected.title}</h2>
+              {selected.blocks.map((block) => (
+                <div key={block.id} className="m-block">
+                  {block.type === "heading" && <h3>{block.text}</h3>}
+                  {block.type === "paragraph" && <p>{block.text}</p>}
+                  {block.type === "task" && <div className="m-task">{block.checked ? "☑" : "☐"} {block.text}</div>}
+                </div>
+              ))}
+              <div className="m-page-foot">
+                {selected.blocks.filter((block) => block.type === "task").length} задач · общий backend
+              </div>
+            </article>
+          )}
+
+          <Workspace active="notes" {...workspaceProps} />
+        </>
+      )}
+
+      {tab === "assistant" && <Workspace active="assistant" {...workspaceProps} />}
+
+      {tab === "monitoring" && <Workspace active="monitoring" {...workspaceProps} />}
     </div>
   );
 }

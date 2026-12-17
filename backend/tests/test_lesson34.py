@@ -265,3 +265,22 @@ def test_parallel_same_enrich_is_single_flight(api, monkeypatch):
     assert len(calls) == 1
     assert sorted(mode for _enrichment, mode in results) == ["cache", "live"]
     assert db.cache_stats()["hits"] == 1
+
+
+def test_measure_endpoint_returns_baseline_and_checks(api):
+    client, db, main, monkeypatch = api
+    monkeypatch.setattr(main, "settings", live_settings(main))
+    provider(monkeypatch, [ENRICH_OK])
+    payload = {"text": "Замер кнопкой\nЗадача: Проверить"}
+    assert client.post("/api/pages", json=payload).status_code == 200
+    assert client.post("/api/pages", json=payload).status_code == 200
+    response = client.post("/api/monitoring/measure")
+    assert response.status_code == 200
+    report = response.json()
+    assert report["baseline_day33"]["requests"] == 28
+    assert report["current"]["requests"] == 1
+    assert report["checks"]["cache"]["hits"] == 1
+    assert report["checks"]["cheap_model"]["requests"] == 1
+    assert report["checks"]["prompt"] == {"version": "enrich-v2", "blocks_removed": True}
+    assert report["comparison"]["cost_per_request_before"] > 0
+    assert report["comparison"]["cost_per_request_after"] > 0

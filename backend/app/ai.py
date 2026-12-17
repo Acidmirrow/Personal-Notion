@@ -26,7 +26,7 @@ AI_HEADERS = {
 
 # Версия версии промпта в коде: из промпта убрано поле blocks — оно не влияло
 # на результат (_blocks_from строит блоки по title/summary/tasks).
-PROMPT_VERSION = "enrich-v2"
+PROMPT_VERSION = monitoring.PROMPT_VERSION
 
 SYSTEM = """Ты AI Inbox. Верни только JSON без markdown:
 {"title": "краткий заголовок", "summary": "1-2 предложения", "tags": ["тег"], "tasks": ["задача"]}

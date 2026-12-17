@@ -26,6 +26,21 @@ _PERIODS = {
     "30d": 30 * 24 * 60,
 }
 PERIODS = tuple(_PERIODS)
+PROMPT_VERSION = "enrich-v2"
+
+#: Снимок метрик Дня 33 до оптимизаций (для кнопочного замера в UI).
+DAY33_BASELINE = {
+    "period": "7d",
+    "requests": 28,
+    "errors": 0,
+    "error_rate": 0.0,
+    "retries": 0,
+    "total_tokens": 128872,
+    "cost_usd": 0.037472,
+    "avg_duration_ms": 4559,
+    "p95_duration_ms": 9161,
+    "captured_at": "2026-12-16",
+}
 
 _DURATION_BUCKETS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0)
 
@@ -350,6 +365,81 @@ def prometheus_text(
         ]
     )
     return "\n".join(lines) + "\n"
+
+
+def measure_lesson34(store: PageStore, settings: Settings, period: str = "7d") -> dict[str, Any]:
+    """Замер текущих показателей и сравнение со снимком Дня 33 (без вызова модели)."""
+    start = parse_period(period)
+    events = store.list_ai_events(since=start)
+    cache_stats = store.cache_stats(since=start)
+    summary = summarize(events, period, cache_stats)
+    model_counts: dict[str, int] = {}
+    for row in events:
+        name = str(row.get("model") or "")
+        model_counts[name] = model_counts.get(name, 0) + 1
+    current = {
+        "requests": summary["requests"],
+        "errors": summary["errors"],
+        "error_rate": summary["error_rate"],
+        "retries": summary["retries"],
+        "total_tokens": summary["total_tokens"],
+        "cost_usd": summary["cost_usd"],
+        "avg_duration_ms": summary["avg_duration_ms"],
+        "p95_duration_ms": summary["p95_duration_ms"],
+        "cache": summary["cache"],
+        "avg_queue_ms": summary["avg_queue_ms"],
+        "max_queue_ms": summary["max_queue_ms"],
+    }
+    baseline = dict(DAY33_BASELINE)
+    before_cpr = round(baseline["cost_usd"] / baseline["requests"], 6)
+    after_cpr = round(current["cost_usd"] / current["requests"], 6) if current["requests"] else 0.0
+    delta_pct = (
+        round((after_cpr - before_cpr) / before_cpr * 100, 1)
+        if current["requests"] and before_cpr else None
+    )
+    limits = store.limits_status(
+        user_daily_limit=settings.user_daily_limit,
+        daily_budget_usd=settings.daily_budget_usd,
+    )
+    return {
+        "period": period,
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "baseline_day33": baseline,
+        "current": current,
+        "limits": limits,
+        "models": model_counts,
+        "checks": {
+            "cache": {
+                "enabled": settings.cache_enabled,
+                "hits": summary["cache"]["hits"],
+                "saved_cost_usd": summary["cache"]["saved_cost_usd"],
+                "saved_tokens": summary["cache"]["saved_tokens"],
+            },
+            "cheap_model": {
+                "model": settings.ai_cheap_model,
+                "requests": model_counts.get(settings.ai_cheap_model, 0),
+                "configured": bool(settings.ai_cheap_model),
+            },
+            "prompt": {"version": PROMPT_VERSION, "blocks_removed": True},
+            "limits": {
+                "user_daily_limit": settings.user_daily_limit,
+                "daily_budget_usd": settings.daily_budget_usd,
+            },
+            "reliability": {
+                "errors": summary["errors"],
+                "error_rate": summary["error_rate"],
+                "retries": summary["retries"],
+                "avg_queue_ms": summary["avg_queue_ms"],
+                "max_queue_ms": summary["max_queue_ms"],
+            },
+        },
+        "comparison": {
+            "cost_per_request_before": before_cpr,
+            "cost_per_request_after": after_cpr,
+            "delta_pct": delta_pct,
+            "note": "Сравнение ориентировочное: трафик Дня 33 и текущий трафик могут отличаться.",
+        },
+    }
 
 
 class MonitoringClient:

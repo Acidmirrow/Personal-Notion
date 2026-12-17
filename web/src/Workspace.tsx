@@ -6,6 +6,7 @@ import {
   InboxClient,
   InboxPage,
   LimitsStatus,
+  MeasurementReport,
   MonitoringAlert,
   MonitoringReport,
   MonitoringStatus,
@@ -22,9 +23,12 @@ const labels: Record<string, string> = {
   monitoring_errors: "Ошибки мониторинга", monitoring_alerts: "Тревоги мониторинга",
 };
 
+type WorkspaceTab = "notes" | "assistant" | "monitoring";
+
 type Props = {
   api: InboxClient;
   mobile?: boolean;
+  active?: WorkspaceTab;
   selected: InboxPage | null;
   busy: boolean;
   onPages: (items: InboxPage[], focus?: string) => void;
@@ -33,7 +37,7 @@ type Props = {
 
 type Target = { all: true } | { all: false; page: InboxPage; taskId?: string; title: string };
 
-export function Workspace({ api, mobile, selected, busy, onPages, onReset }: Props) {
+export function Workspace({ api, mobile, active = "assistant", selected, busy, onPages, onReset }: Props) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [reviewId, setReviewId] = useState<string>();
   const [input, setInput] = useState("");
@@ -49,6 +53,9 @@ export function Workspace({ api, mobile, selected, busy, onPages, onReset }: Pro
   const [monitorBusy, setMonitorBusy] = useState(false);
   const [limits, setLimits] = useState<LimitsStatus | null>(null);
   const [monitorReload, setMonitorReload] = useState(0);
+  const [measurement, setMeasurement] = useState<MeasurementReport | null>(null);
+  const [measureBusy, setMeasureBusy] = useState(false);
+  const [measureError, setMeasureError] = useState("");
   const log = useRef<HTMLDivElement>(null);
   const request = useRef(0);
   const last = messages.at(-1);
@@ -71,7 +78,7 @@ export function Workspace({ api, mobile, selected, busy, onPages, onReset }: Pro
     onPages(pages, focus);
   };
   useEffect(() => {
-    if (locked) return;
+    if (locked || active === "monitoring") return;
     let stopped = false;
     let timer: number | undefined;
     const refresh = async () => {
@@ -85,10 +92,10 @@ export function Workspace({ api, mobile, selected, busy, onPages, onReset }: Pro
     };
     void refresh();
     return () => { stopped = true; request.current++; window.clearTimeout(timer); };
-  }, [api, locked]);
+  }, [api, locked, active]);
 
   useEffect(() => {
-    if (locked) return;
+    if (locked || active !== "monitoring") return;
     let stopped = false;
     let timer: number | undefined;
     const refresh = async () => {
@@ -118,7 +125,22 @@ export function Workspace({ api, mobile, selected, busy, onPages, onReset }: Pro
       stopped = true;
       window.clearTimeout(timer);
     };
-  }, [api, locked, monitorReload]);
+  }, [api, locked, monitorReload, active]);
+
+  const runMeasurements = async () => {
+    if (measureBusy) return;
+    setMeasureBusy(true);
+    setMeasureError("");
+    try {
+      const report = await api.monitoringMeasure();
+      setMeasurement(report);
+      setMonitorReload((value) => value + 1);
+    } catch (e) {
+      setMeasureError(e instanceof ApiError ? e.message : "Не удалось выполнить замеры.");
+    } finally {
+      setMeasureBusy(false);
+    }
+  };
 
   const generateMonitoringReport = async () => {
     if (monitorBusy) return;
@@ -179,7 +201,7 @@ export function Workspace({ api, mobile, selected, busy, onPages, onReset }: Pro
   };
 
   return <>
-    <section className={mobile ? "m-card" : "ai-chat"}>
+    {active === "assistant" && <section className={mobile ? "m-card" : "ai-chat"}>
       <div className={mobile ? "m-section-head" : "ai-head"}>
         <strong>Помощник Personal Notion</strong>
         <span className={mobile ? "m-chip" : "model-pill"}>{AI_MODEL}</span>
@@ -211,8 +233,8 @@ export function Workspace({ api, mobile, selected, busy, onPages, onReset }: Pro
       </form>}
       {working && <p className="agent-steps" role="status">{working}</p>}
       {error && <p className={mobile ? "m-error" : "error"} role="alert">{error}</p>}
-    </section>
-    <section className="manual-delete" aria-label="Ручное удаление">
+    </section>}
+    {active === "notes" && <section className="manual-delete" aria-label="Ручное удаление">
       {target ? <div role="alertdialog" aria-label="Подтвердите удаление">
         <p>{target.all ? "Удалить все заметки, задачи, историю чата и ожидающие подтверждения?" :
           `Удалить ${target.taskId ? "задачу" : "заметку со всеми задачами"} «${target.title}»?`} Это нельзя отменить.</p>
@@ -226,8 +248,8 @@ export function Workspace({ api, mobile, selected, busy, onPages, onReset }: Pro
         <button disabled={locked || !selected || (!!taskId && !task)} onClick={() => selected && setTarget({all: false, page: selected, taskId: task?.id, title: task?.text ?? selected.title})}>Удалить выбранное</button>
         <button disabled={locked} onClick={() => setTarget({all: true})}>Удалить всё</button>
       </>}
-    </section>
-    <section className={mobile ? "m-card monitoring-panel" : "monitoring-panel"} aria-label="Мониторинг сервиса">
+    </section>}
+    {active === "monitoring" && <section className={mobile ? "m-card monitoring-panel" : "monitoring-panel"} aria-label="Мониторинг сервиса">
       <div className={mobile ? "m-section-head" : "ai-head"}>
         <strong>Мониторинг · Prometheus</strong>
         <span className={mobile ? "m-chip" : "model-pill"}>
@@ -283,9 +305,36 @@ export function Workspace({ api, mobile, selected, busy, onPages, onReset }: Pro
       {monitorReports[0] && (
         <pre className="monitor-report">{monitorReports[0].text}</pre>
       )}
+      {measurement && (
+        <div className="monitor-measure">
+          <strong>Замеры · {measurement.period}</strong>
+          <p>
+            Сейчас: {measurement.current.requests} запросов · ошибок {measurement.current.errors} · расход ${measurement.current.cost_usd.toFixed(4)} ·
+            $/запрос ${measurement.comparison.cost_per_request_after.toFixed(6)}
+            {measurement.comparison.delta_pct !== null ? ` (${measurement.comparison.delta_pct > 0 ? "+" : ""}${measurement.comparison.delta_pct}% к базе Дня 33)` : ""}
+          </p>
+          <p>
+            База Дня 33: {measurement.baseline_day33.requests} запросов · ${measurement.baseline_day33.cost_usd.toFixed(4)} ·
+            $/запрос ${measurement.comparison.cost_per_request_before.toFixed(6)}
+          </p>
+          <p>
+            Кэш: {measurement.checks.cache.hits} попаданий · экономия ${measurement.checks.cache.saved_cost_usd.toFixed(4)} ·
+            очередь: avg {measurement.checks.reliability.avg_queue_ms} / max {measurement.checks.reliability.max_queue_ms} мс ·
+            cheap-модель: {measurement.checks.cheap_model.requests} запросов ({measurement.checks.cheap_model.model})
+          </p>
+          <p>
+            Лимит: {measurement.limits.user_requests_today}/{measurement.limits.user_daily_limit} ·
+            бюджет: ${measurement.limits.daily_cost_usd.toFixed(4)} / ${measurement.limits.daily_budget_usd.toFixed(2)}
+          </p>
+          <p className="monitor-muted">{measurement.comparison.note}</p>
+        </div>
+      )}
       <div className="monitor-actions">
         <button disabled={locked || monitorBusy} onClick={() => void generateMonitoringReport()}>
           {monitorBusy ? "Собираю сводку…" : "Сформировать сводку"}
+        </button>
+        <button disabled={locked || measureBusy} onClick={() => void runMeasurements()}>
+          {measureBusy ? "Измеряю…" : "Замерить"}
         </button>
         {monitorStatus && (
           <span className="monitor-muted">
@@ -294,7 +343,8 @@ export function Workspace({ api, mobile, selected, busy, onPages, onReset }: Pro
           </span>
         )}
       </div>
+      {measureError && <p className={mobile ? "m-error" : "error"} role="alert">{measureError}</p>}
       {monitorError && <p className={mobile ? "m-error" : "error"} role="alert">{monitorError}</p>}
-    </section>
+    </section>}
   </>;
 }

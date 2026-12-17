@@ -116,6 +116,12 @@ async def monitoring_summary(period: str = "24h", _user: str = Depends(_require_
     )
 
 
+@app.post("/api/monitoring/measure")
+async def monitoring_measure_now(_user: str = Depends(_require_auth)) -> dict[str, Any]:
+    """Кнопка «Замерить»: снимок метрик и сравнение с базой Дня 33 без вызова модели."""
+    return monitoring.measure_lesson34(store, settings)
+
+
 @app.get("/api/limits/status")
 async def limits_status(_user: str = Depends(_require_auth)) -> dict[str, Any]:
     return store.limits_status(

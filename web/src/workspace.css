@@ -35,3 +35,7 @@
 .monitor-actions button { padding: 8px 10px; border: 1px solid #5a4634; background: #2a231c; border-radius: 8px; color: #f2d7b4; font-size: 12px; }
 .monitor-actions button:disabled { opacity: .55; cursor: not-allowed; }
 .m-app .monitor-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+.monitor-measure { display: grid; gap: 5px; padding: 9px; border-radius: 8px; background: #231f1b; border: 1px solid #3a332b; font-size: 11px; color: #cbbba5; }
+.monitor-measure p { margin: 0; line-height: 1.45; }
+.monitor-measure strong { color: #eadfce; font-size: 12px; }
