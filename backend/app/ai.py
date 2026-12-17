@@ -1,13 +1,15 @@
-"""AI-разбор входящего текста в Notion-подобные блоки и вызовы модели."""
+"""AI-разбор, вызовы модели, кэш, очередь и обработка отказов."""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Callable
+from weakref import WeakKeyDictionary
 
 import httpx
 
@@ -22,10 +24,13 @@ AI_HEADERS = {
     ),
 }
 
-SYSTEM = """Ты AI Inbox. Преобразуй входящий текст в структуру заметки.
-Верни только JSON без markdown:
-{"title": "краткий заголовок", "summary": "1-2 предложения", "tags": ["тег"], "tasks": ["задача"], "blocks": [{"type": "heading|paragraph|task", "text": "..."}]}
-Не выдумывай факты. Не дублируй задачи в summary. Если в тексте нет задач, верни пустой tasks."""
+# Версия версии промпта в коде: из промпта убрано поле blocks — оно не влияло
+# на результат (_blocks_from строит блоки по title/summary/tasks).
+PROMPT_VERSION = "enrich-v2"
+
+SYSTEM = """Ты AI Inbox. Верни только JSON без markdown:
+{"title": "краткий заголовок", "summary": "1-2 предложения", "tags": ["тег"], "tasks": ["задача"]}
+Не выдумывай факты. Не дублируй задачи в summary. Если задач нет — пустой tasks."""
 
 MOCK_TAGS = {
     "встреч": "встречи",
@@ -37,8 +42,15 @@ MOCK_TAGS = {
     "идея": "идеи",
 }
 
-_RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+_RETRYABLE_STATUS = {408, 425, 429, 500, 502, 503, 504}
 Record = Callable[[dict[str, Any]], Any]
+
+_limiters: WeakKeyDictionary = WeakKeyDictionary()
+_locks: WeakKeyDictionary = WeakKeyDictionary()
+
+
+class QueueTimeout(Exception):
+    """Ожидание слота очереди превысило лимит."""
 
 
 @dataclass
@@ -62,17 +74,66 @@ def _clean_json(text: str) -> dict[str, Any]:
     return json.loads(raw)
 
 
+def _key_lock(key: str) -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    by_key = _locks.get(loop)
+    if by_key is None:
+        by_key = {}
+        _locks[loop] = by_key
+    lock = by_key.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        by_key[key] = lock
+    return lock
+
+
+def _limiter(settings: Settings) -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    by_limit = _limiters.get(loop)
+    if by_limit is None:
+        by_limit = {}
+        _limiters[loop] = by_limit
+    size = max(1, settings.ai_max_concurrency)
+    limiter = by_limit.get(size)
+    if limiter is None:
+        limiter = asyncio.Semaphore(size)
+        by_limit[size] = limiter
+    return limiter
+
+
+async def _acquire_slot(settings: Settings, started: float) -> tuple[asyncio.Semaphore, int]:
+    limiter = _limiter(settings)
+    queue_started = time.perf_counter()
+    try:
+        await asyncio.wait_for(limiter.acquire(), timeout=max(0.05, settings.ai_queue_timeout_s))
+    except asyncio.TimeoutError as exc:
+        raise QueueTimeout(str(int(round((time.perf_counter() - started) * 1000)))) from exc
+    return limiter, int(round((time.perf_counter() - queue_started) * 1000))
+
+
+def _provider_message(exc: BaseException) -> str:
+    if isinstance(exc, httpx.TimeoutException):
+        return "AI-провайдер не ответил вовремя. Повторите запрос позже."
+    if isinstance(exc, httpx.HTTPStatusError):
+        return "AI-провайдер вернул ошибку. Повторите запрос позже."
+    if isinstance(exc, (ValueError, KeyError, IndexError, TypeError)):
+        return "AI-провайдер вернул некорректный ответ. Повторите запрос позже."
+    return "AI-провайдер временно недоступен. Повторите запрос позже."
+
+
 def _record_event(
     record: Record | None,
     *,
     kind: str,
     settings: Settings,
+    model: str,
     started: float,
     status: str,
     usage: Any = None,
     tools: list[str] | None = None,
     error_type: str | None = None,
     retries: int = 0,
+    queue_ms: int = 0,
 ) -> None:
     if record is None:
         return
@@ -81,13 +142,14 @@ def _record_event(
         record(
             {
                 "kind": kind,
-                "model": settings.ai_model,
+                "model": model,
                 "status": status,
                 "prompt_tokens": prompt,
                 "completion_tokens": completion,
                 "total_tokens": total,
-                "cost_usd": monitoring.calculate_cost(settings, prompt, completion),
+                "cost_usd": monitoring.calculate_cost(settings, prompt, completion, model),
                 "duration_ms": int(round((time.perf_counter() - started) * 1000)),
+                "queue_ms": max(0, int(queue_ms)),
                 "tools": tools or [],
                 "error_type": error_type,
                 "retries": retries,
@@ -132,7 +194,7 @@ async def _post_with_retry(
                 await asyncio.sleep(0.5)
                 continue
             raise
-    raise RuntimeError("AI-провайдер недоступен. Повторите запрос позже.")
+    raise RuntimeError("AI-провайдер временно недоступен. Повторите запрос позже.")
 
 
 def _mock(text: str) -> Enrichment:
@@ -179,14 +241,28 @@ def _blocks_from(enrichment: dict[str, Any], fallback_title: str) -> list[dict[s
     return result
 
 
+def enrich_model(settings: Settings) -> str:
+    return settings.ai_cheap_model or settings.ai_model
+
+
+def _normalize(text: str) -> str:
+    return re.sub(r"\s+", " ", text.strip()).casefold()
+
+
+def enrich_cache_key(settings: Settings, text: str) -> str:
+    raw = f"enrich|{PROMPT_VERSION}|{enrich_model(settings)}|{_normalize(text)}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 async def enrich(text: str, settings: Settings, record: Record | None = None) -> Enrichment:
     if settings.ai_mock:
         return _mock(text)
     started = time.perf_counter()
     retries_box = [0]
     usage: Any = None
+    model = enrich_model(settings)
     body = {
-        "model": settings.ai_model,
+        "model": model,
         "messages": [
             {"role": "system", "content": SYSTEM},
             {"role": "user", "content": text[:12_000]},
@@ -204,6 +280,15 @@ async def enrich(text: str, settings: Settings, record: Record | None = None) ->
             }
         )
     try:
+        limiter, queue_ms = await _acquire_slot(settings, started)
+    except QueueTimeout as exc:
+        queue_ms = int(exc.args[0]) if exc.args else 0
+        _record_event(
+            record, kind="enrich", settings=settings, model=model, started=started,
+            status="error", error_type="QueueTimeout", queue_ms=queue_ms,
+        )
+        raise RuntimeError("Сервис занят. Повторите запрос через несколько секунд.") from exc
+    try:
         async with httpx.AsyncClient(timeout=settings.ai_timeout_s) as client:
             response = await _post_with_retry(
                 client, f"{settings.ai_base_url}/chat/completions", body=body, headers=headers,
@@ -215,28 +300,63 @@ async def enrich(text: str, settings: Settings, record: Record | None = None) ->
         parsed = _clean_json(content)
     except (httpx.HTTPError, KeyError, ValueError, IndexError, TypeError) as exc:
         _record_event(
-            record, kind="enrich", settings=settings, started=started,
-            status="error", usage=usage, error_type=type(exc).__name__, retries=retries_box[0],
+            record, kind="enrich", settings=settings, model=model, started=started,
+            status="error", usage=usage, error_type=type(exc).__name__,
+            retries=retries_box[0], queue_ms=queue_ms,
         )
-        raise RuntimeError("AI-провайдер недоступен. Повторите запрос позже.") from exc
+        raise RuntimeError(_provider_message(exc)) from exc
     else:
         _record_event(
-            record, kind="enrich", settings=settings, started=started,
-            status="ok", usage=usage, retries=retries_box[0],
+            record, kind="enrich", settings=settings, model=model, started=started,
+            status="ok", usage=usage, retries=retries_box[0], queue_ms=queue_ms,
         )
-    title = str(parsed.get("title") or "Без названия").strip()[:140]
-    summary = str(parsed.get("summary") or "").strip()
-    tags = [str(item).strip() for item in parsed.get("tags") or [] if str(item).strip()][:6]
-    tasks = [str(item).strip() for item in parsed.get("tasks") or [] if str(item).strip()][:12]
-    blocks = _blocks_from({"title": title, "summary": summary, "tasks": tasks}, title)
-    return Enrichment(
-        title=title,
-        summary=summary,
-        tags=tags or ["inbox"],
-        tasks=tasks,
-        blocks=blocks,
-        mode="live",
-    )
+        title = str(parsed.get("title") or "Без названия").strip()[:140]
+        summary = str(parsed.get("summary") or "").strip()
+        tags = [str(item).strip() for item in parsed.get("tags") or [] if str(item).strip()][:6]
+        tasks = [str(item).strip() for item in parsed.get("tasks") or [] if str(item).strip()][:12]
+        blocks = _blocks_from({"title": title, "summary": summary, "tasks": tasks}, title)
+        return Enrichment(
+            title=title,
+            summary=summary,
+            tags=tags or ["inbox"],
+            tasks=tasks,
+            blocks=blocks,
+            mode="live",
+        )
+    finally:
+        limiter.release()
+
+
+async def enrich_cached(text: str, settings: Settings, store) -> tuple[Enrichment, str]:
+    """Разбор заметки с кэшем повторяющихся текстов (ключ без пользовательских данных)."""
+    if settings.ai_mock or not settings.cache_enabled:
+        enrichment = await enrich(text, settings, record=store.record_ai_event)
+        return enrichment, enrichment.mode
+    key = enrich_cache_key(settings, text)
+    cached = store.cache_get(key, "enrich")
+    if cached:
+        return Enrichment(**cached), "cache"
+    # Single-flight: одновременные одинаковые запросы ждут один вызов модели и получают кэш.
+    async with _key_lock("enrich:" + key):
+        cached = store.cache_get(key, "enrich")
+        if cached:
+            return Enrichment(**cached), "cache"
+        events: list[dict[str, Any]] = []
+
+        def capture(event: dict[str, Any]) -> None:
+            events.append(event)
+            store.record_ai_event(event)
+
+        enrichment = await enrich(text, settings, record=capture)
+        if events and events[-1].get("status") == "ok":
+            event = events[-1]
+            store.cache_put(
+                key, kind="enrich", model=str(event.get("model") or enrich_model(settings)),
+                value=asdict(enrichment), ttl_s=settings.cache_ttl_s,
+                unit_tokens=int(event.get("total_tokens") or 0),
+                unit_cost_usd=float(event.get("cost_usd") or 0.0),
+            )
+        return enrichment, enrichment.mode
 
 
 async def complete(
@@ -245,6 +365,7 @@ async def complete(
     tools=None,
     record: Record | None = None,
     kind: str = "chat",
+    model: str | None = None,
 ) -> dict:
     """Один ход модели. В тестовом режиме сетевых обращений нет."""
     if settings.ai_mock:
@@ -253,7 +374,8 @@ async def complete(
     started = time.perf_counter()
     retries_box = [0]
     usage: Any = None
-    body = {"model": settings.ai_model, "messages": messages, "temperature": 0.1,
+    model = model or settings.ai_model
+    body = {"model": model, "messages": messages, "temperature": 0.1,
             "max_tokens": 2400}
     if tools:
         body.update(tools=tools, tool_choice="auto", parallel_tool_calls=False)
@@ -267,6 +389,15 @@ async def complete(
             }
         )
     try:
+        limiter, queue_ms = await _acquire_slot(settings, started)
+    except QueueTimeout as exc:
+        queue_ms = int(exc.args[0]) if exc.args else 0
+        _record_event(
+            record, kind=kind, settings=settings, model=model, started=started,
+            status="error", error_type="QueueTimeout", queue_ms=queue_ms,
+        )
+        raise RuntimeError("Сервис занят. Повторите запрос через несколько секунд.") from exc
+    try:
         async with httpx.AsyncClient(timeout=settings.ai_timeout_s) as client:
             response = await _post_with_retry(
                 client, f"{settings.ai_base_url}/chat/completions", body=body, headers=headers,
@@ -279,13 +410,16 @@ async def complete(
             raise ValueError
     except (httpx.HTTPError, KeyError, ValueError, IndexError, TypeError) as exc:
         _record_event(
-            record, kind=kind, settings=settings, started=started,
-            status="error", usage=usage, error_type=type(exc).__name__, retries=retries_box[0],
+            record, kind=kind, settings=settings, model=model, started=started,
+            status="error", usage=usage, error_type=type(exc).__name__,
+            retries=retries_box[0], queue_ms=queue_ms,
         )
-        raise RuntimeError("AI-провайдер недоступен. Повторите запрос позже.") from exc
+        raise RuntimeError(_provider_message(exc)) from exc
     else:
         _record_event(
-            record, kind=kind, settings=settings, started=started, status="ok",
-            usage=usage, tools=_tool_names(message), retries=retries_box[0],
+            record, kind=kind, settings=settings, model=model, started=started, status="ok",
+            usage=usage, tools=_tool_names(message), retries=retries_box[0], queue_ms=queue_ms,
         )
         return message
+    finally:
+        limiter.release()

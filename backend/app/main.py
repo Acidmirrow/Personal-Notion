@@ -14,7 +14,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field, StrictBool, ConfigDict
 
-from .ai import enrich
+from .ai import enrich_cached
 from . import agent, monitoring
 from .auth import (
     COOKIE_NAME,
@@ -98,7 +98,7 @@ async def health() -> dict[str, Any]:
 @app.get("/metrics", response_class=PlainTextResponse)
 async def metrics() -> str:
     """Prometheus scrape endpoint: агрегаты без пользовательских текстов."""
-    return monitoring.prometheus_text(store.list_ai_events())
+    return monitoring.prometheus_text(store.list_ai_events(), store.cache_stats())
 
 
 def _period_start(period: str) -> str:
@@ -111,7 +111,32 @@ def _period_start(period: str) -> str:
 @app.get("/api/monitoring/summary")
 async def monitoring_summary(period: str = "24h", _user: str = Depends(_require_auth)) -> dict[str, Any]:
     start = _period_start(period)
-    return monitoring.summarize(store.list_ai_events(since=start), period)
+    return monitoring.summarize(
+        store.list_ai_events(since=start), period, store.cache_stats(since=start)
+    )
+
+
+@app.get("/api/limits/status")
+async def limits_status(_user: str = Depends(_require_auth)) -> dict[str, Any]:
+    return store.limits_status(
+        user_daily_limit=settings.user_daily_limit,
+        daily_budget_usd=settings.daily_budget_usd,
+    )
+
+
+def _require_capacity(endpoint: str) -> None:
+    allowed, reason, retry_after = store.reserve_request(
+        user_daily_limit=settings.user_daily_limit,
+        daily_budget_usd=settings.daily_budget_usd,
+        endpoint=endpoint,
+    )
+    if allowed:
+        return
+    if reason == "user_daily_limit":
+        detail = "Достигнут дневной лимит запросов. Попробуйте завтра."
+    else:
+        detail = "Дневной бюджет сервиса исчерпан. Попробуйте завтра."
+    raise HTTPException(status_code=429, detail=detail, headers={"Retry-After": str(retry_after)})
 
 
 @app.get("/api/monitoring/requests")
@@ -188,6 +213,11 @@ async def monitoring_status(_user: str = Depends(_require_auth)) -> dict[str, An
         },
         "latest_report": reports[0] if reports else None,
         "latest_alert": alerts[0] if alerts else None,
+        "limits": store.limits_status(
+            user_daily_limit=settings.user_daily_limit,
+            daily_budget_usd=settings.daily_budget_usd,
+        ),
+        "cache": store.cache_stats(),
     }
 
 
@@ -237,9 +267,10 @@ async def get_page(page_id: str, _user: str = Depends(_require_auth)) -> dict[st
 async def create_page(
     payload: CreatePageRequest, _user: str = Depends(_require_auth)
 ) -> dict[str, Any]:
+    _require_capacity("pages")
     generation = store.generation()
     try:
-        enrichment = await enrich(payload.text, settings, record=store.record_ai_event)
+        enrichment, mode = await enrich_cached(payload.text, settings, store)
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     page = store.create(
@@ -249,19 +280,20 @@ async def create_page(
         blocks=enrichment.blocks,
         generation=generation,
     )
-    return {"page": page, "ai_mode": enrichment.mode}
+    return {"page": page, "ai_mode": mode}
 
 
 @app.post("/api/pages/bulk")
 async def create_pages(
     payload: BulkCreatePagesRequest, _user: str = Depends(_require_auth)
 ) -> dict[str, Any]:
+    _require_capacity("pages/bulk")
     generation = store.generation()
     created: list[dict[str, Any]] = []
     modes: set[str] = set()
     for item in payload.pages:
         try:
-            enrichment = await enrich(item.text, settings, record=store.record_ai_event)
+            enrichment, mode = await enrich_cached(item.text, settings, store)
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         page = store.create(
@@ -272,8 +304,9 @@ async def create_pages(
             generation=generation,
         )
         created.append(page)
-        modes.add(enrichment.mode)
-    return {"pages": created, "ai_mode": "live" if "live" in modes else "mock"}
+        modes.add(mode)
+    combined = "live" if "live" in modes else "cache" if "cache" in modes else "mock"
+    return {"pages": created, "ai_mode": combined}
 
 
 @app.exception_handler(RequestValidationError)
@@ -324,10 +357,12 @@ async def delete_task(page_id: str, task_id: str, payload: DeleteItem, _user: st
 
 @app.post("/api/chat")
 async def ai_chat(payload: ChatRequest, _user: str = Depends(_require_auth)) -> dict[str, Any]:
+    _require_capacity("chat")
     try:
         return await agent.respond(payload.message, settings, store)
     except RuntimeError as exc:
-        raise HTTPException(503, "Не удалось получить ответ модели. Повторите запрос позже.") from exc
+        detail = str(exc) if str(exc) else "Не удалось получить ответ модели. Повторите запрос позже."
+        raise HTTPException(503, detail) from exc
 
 
 class Decision(BaseModel):

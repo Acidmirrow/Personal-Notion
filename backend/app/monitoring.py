@@ -39,13 +39,16 @@ def parse_period(period: str) -> str:
 
 
 def calculate_cost(
-    settings: Settings, prompt_tokens: int, completion_tokens: int
+    settings: Settings,
+    prompt_tokens: int,
+    completion_tokens: int,
+    model: str | None = None,
 ) -> float:
-    """Расчётная стоимость по настроенному тарифу за 1 млн токенов."""
-    cost = (
-        prompt_tokens / 1_000_000 * settings.price_input_per_1m
-        + completion_tokens / 1_000_000 * settings.price_output_per_1m
-    )
+    """Расчётная стоимость по тарифу модели за 1 млн токенов."""
+    cheap = bool(model and settings.ai_cheap_model and model == settings.ai_cheap_model)
+    price_in = settings.cheap_price_input_per_1m if cheap else settings.price_input_per_1m
+    price_out = settings.cheap_price_output_per_1m if cheap else settings.price_output_per_1m
+    cost = prompt_tokens / 1_000_000 * price_in + completion_tokens / 1_000_000 * price_out
     return round(cost, 6)
 
 
@@ -78,13 +81,16 @@ def _request_public(row: dict[str, Any]) -> dict[str, Any]:
         "total_tokens": int(row.get("total_tokens") or 0),
         "cost_usd": round(float(row.get("cost_usd") or 0.0), 6),
         "duration_ms": int(row.get("duration_ms") or 0),
+        "queue_ms": int(row.get("queue_ms") or 0),
         "tools": row.get("tools") or [],
         "error_type": row.get("error_type") or None,
         "retries": int(row.get("retries") or 0),
     }
 
 
-def summarize(events: list[dict[str, Any]], period: str) -> dict[str, Any]:
+def summarize(
+    events: list[dict[str, Any]], period: str, cache_stats: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Собрать сводку по уже отфильтрованным событиям периода."""
     requests_rows = [_request_public(row) for row in events]
     total = len(requests_rows)
@@ -124,6 +130,16 @@ def summarize(events: list[dict[str, Any]], period: str) -> dict[str, Any]:
         "kinds": kinds,
         "top_expensive": top_expensive,
         "top_slowest": top_slowest,
+        "avg_queue_ms": round(
+            sum(int(row.get("queue_ms") or 0) for row in events) / total
+        ) if total else 0,
+        "max_queue_ms": max((int(row.get("queue_ms") or 0) for row in events), default=0),
+        "cache": cache_stats or {
+            "hits": 0,
+            "saved_tokens": 0,
+            "saved_cost_usd": 0.0,
+            "entries": 0,
+        },
     }
 
 
@@ -178,6 +194,12 @@ def compose_report(summary: dict[str, Any]) -> str:
             f"p95 {summary.get('p95_duration_ms', 0)} мс"
         ),
     ]
+    cache = summary.get("cache") or {}
+    if int(cache.get("hits") or 0) > 0:
+        lines.append(
+            f"Кэш: {cache.get('hits', 0)} попаданий · сохранено "
+            f"${float(cache.get('saved_cost_usd') or 0):.4f} · {cache.get('saved_tokens', 0)} токенов"
+        )
     tools = summary.get("tools") or []
     if tools:
         lines.append(
@@ -212,7 +234,9 @@ def _escape(value: Any) -> str:
     return str(value).replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
 
 
-def prometheus_text(events: list[dict[str, Any]]) -> str:
+def prometheus_text(
+    events: list[dict[str, Any]], cache_stats: dict[str, Any] | None = None
+) -> str:
     """Prometheus text exposition по событиям (агрегаты all-time)."""
     rows = [_request_public(row) for row in events]
     requests: dict[tuple[str, str, str], int] = {}
@@ -311,6 +335,20 @@ def prometheus_text(events: list[dict[str, Any]]) -> str:
     )
     for kind, count in sorted(retries.items()):
         lines.append(f'personal_notion_ai_retries_total{{kind="{_escape(kind)}"}} {count}')
+    cache = cache_stats or {}
+    lines.extend(
+        [
+            "# HELP personal_notion_ai_cache_hits_total Попадания в кэш ответов модели",
+            "# TYPE personal_notion_ai_cache_hits_total counter",
+            f"personal_notion_ai_cache_hits_total {int(cache.get('hits') or 0)}",
+            "# HELP personal_notion_ai_cache_saved_cost_usd_total Сэкономленная стоимость кэша",
+            "# TYPE personal_notion_ai_cache_saved_cost_usd_total counter",
+            f"personal_notion_ai_cache_saved_cost_usd_total {float(cache.get('saved_cost_usd') or 0):.6f}",
+            "# HELP personal_notion_ai_cache_saved_tokens_total Сэкономленные токены кэша",
+            "# TYPE personal_notion_ai_cache_saved_tokens_total counter",
+            f"personal_notion_ai_cache_saved_tokens_total {int(cache.get('saved_tokens') or 0)}",
+        ]
+    )
     return "\n".join(lines) + "\n"
 
 

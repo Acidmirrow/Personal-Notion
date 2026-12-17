@@ -5,6 +5,7 @@ import {
   ChatMessage,
   InboxClient,
   InboxPage,
+  LimitsStatus,
   MonitoringAlert,
   MonitoringReport,
   MonitoringStatus,
@@ -46,6 +47,7 @@ export function Workspace({ api, mobile, selected, busy, onPages, onReset }: Pro
   const [monitorAlerts, setMonitorAlerts] = useState<MonitoringAlert[]>([]);
   const [monitorError, setMonitorError] = useState("");
   const [monitorBusy, setMonitorBusy] = useState(false);
+  const [limits, setLimits] = useState<LimitsStatus | null>(null);
   const [monitorReload, setMonitorReload] = useState(0);
   const log = useRef<HTMLDivElement>(null);
   const request = useRef(0);
@@ -91,17 +93,19 @@ export function Workspace({ api, mobile, selected, busy, onPages, onReset }: Pro
     let timer: number | undefined;
     const refresh = async () => {
       try {
-        const [summary, status, reports, alerts] = await Promise.all([
+        const [summary, status, reports, alerts, limitState] = await Promise.all([
           api.monitoringSummary("24h"),
           api.monitoringStatus(),
           api.monitoringReports(3),
           api.monitoringAlerts(5),
+          api.limitsStatus(),
         ]);
         if (stopped) return;
         setMonitor(summary);
         setMonitorStatus(status);
         setMonitorReports(reports);
         setMonitorAlerts(alerts);
+        setLimits(limitState);
         setMonitorError("");
       } catch {
         if (!stopped) setMonitorError("Мониторинг пока недоступен.");
@@ -239,6 +243,17 @@ export function Workspace({ api, mobile, selected, busy, onPages, onReset }: Pro
           <div><span>Среднее</span><b>{monitor.avg_duration_ms} мс</b></div>
           <div><span>p95</span><b>{monitor.p95_duration_ms} мс</b></div>
         </div>
+      )}
+      {limits && (
+        <p className="monitor-tools">
+          Лимит: {limits.user_requests_today}/{limits.user_daily_limit} запросов · бюджет ${limits.daily_cost_usd.toFixed(4)} / ${limits.daily_budget_usd.toFixed(2)}
+          {limits.limited_requests_today ? ` · отказов по лимиту: ${limits.limited_requests_today}` : ""}
+        </p>
+      )}
+      {monitor && (monitor.cache.hits > 0 || monitor.avg_queue_ms > 0) && (
+        <p className="monitor-tools">
+          Кэш: {monitor.cache.hits} попаданий · сохранено ${monitor.cache.saved_cost_usd.toFixed(4)} · очередь: среднее {monitor.avg_queue_ms} мс
+        </p>
       )}
       {!!monitor?.tools.length && (
         <p className="monitor-tools">

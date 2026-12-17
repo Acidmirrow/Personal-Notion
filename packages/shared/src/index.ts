@@ -108,6 +108,20 @@ export interface MonitoringSummary {
   kinds: Record<string, number>;
   top_expensive: MonitoringRequest[];
   top_slowest: MonitoringRequest[];
+  avg_queue_ms: number;
+  max_queue_ms: number;
+  cache: { hits: number; saved_tokens: number; saved_cost_usd: number; entries: number };
+}
+
+export interface LimitsStatus {
+  user_requests_today: number;
+  user_daily_limit: number;
+  requests_remaining: number | null;
+  limited_requests_today: number;
+  daily_cost_usd: number;
+  daily_budget_usd: number;
+  budget_remaining_usd: number | null;
+  reset_at: string;
 }
 
 export interface MonitoringReport {
@@ -267,6 +281,7 @@ export function createInboxClient({ baseUrl, token, fetchImpl }: InboxClientOpti
     monitoringSummary: (period = "24h") =>
       request<MonitoringSummary>(`/api/monitoring/summary?period=${encodeURIComponent(period)}`),
     monitoringStatus: () => request<MonitoringStatus>("/api/monitoring/status"),
+    limitsStatus: () => request<LimitsStatus>("/api/limits/status"),
     monitoringReports: async (limit = 3) => {
       const data = await request<{ reports: MonitoringReport[] }>(
         `/api/monitoring/reports?limit=${limit}`,

@@ -77,14 +77,14 @@ def test_login_creates_page_and_chat_uses_only_fixed_model() -> None:
         assert chat.status_code == 200
         assert chat.json()["model"] == "deepseek-v4.1-flash"
         assert chat.json()["reply"]
-        # Модель нельзя подменить полем запроса.
+        # Модель нельзя подменить полем запроса; простое приветствие идёт на дешёвую модель.
         forced = client.post(
             "/api/chat",
             headers=headers,
             json={"message": "Привет", "model": "gpt-4", "history": []},
         )
         assert forced.status_code == 200
-        assert forced.json()["model"] == "deepseek-v4.1-flash"
+        assert forced.json()["model"] == "deepseek-v4.1-flash-fast"
         history = client.get("/api/chat/history", headers=headers)
         assert history.status_code == 200
         messages = history.json()["messages"]

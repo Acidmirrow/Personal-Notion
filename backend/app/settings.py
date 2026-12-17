@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 FIXED_AI_MODEL = "deepseek-v4.1-flash"
+# Разрешённая пользователем модель для простых сценариев (урок 34).
+CHEAP_AI_MODEL = "deepseek-v4.1-flash-fast"
 
 
 @dataclass(frozen=True)
@@ -15,7 +17,10 @@ class Settings:
     ai_base_url: str
     ai_api_key: str
     ai_model: str
+    ai_cheap_model: str
     ai_timeout_s: float
+    ai_max_concurrency: int
+    ai_queue_timeout_s: float
     ai_mock: bool
     db_path: Path
     app_username: str
@@ -24,6 +29,13 @@ class Settings:
     cookie_secure: bool
     price_input_per_1m: float
     price_output_per_1m: float
+    cheap_price_input_per_1m: float
+    cheap_price_output_per_1m: float
+    cache_enabled: bool
+    cache_ttl_s: float
+    chat_cache_ttl_s: float
+    user_daily_limit: int
+    daily_budget_usd: float
     monitoring_base_url: str
     monitoring_timeout_s: float
     watcher_enabled: bool
@@ -50,7 +62,10 @@ class Settings:
             ai_api_key=key,
             # Модель жёстко зафиксирована: другие модели через интерфейс недоступны.
             ai_model=FIXED_AI_MODEL,
-            ai_timeout_s=number("AI_TIMEOUT", 120),
+            ai_cheap_model=os.getenv("AI_CHEAP_MODEL", CHEAP_AI_MODEL).strip() or CHEAP_AI_MODEL,
+            ai_timeout_s=number("AI_TIMEOUT", 45),
+            ai_max_concurrency=max(1, int(number("AI_MAX_CONCURRENCY", 3))),
+            ai_queue_timeout_s=number("AI_QUEUE_TIMEOUT_S", 25),
             # Только явный тестовый флаг: в production всегда live-модель.
             ai_mock=os.getenv("AI_MOCK", "0").strip() == "1",
             db_path=Path(os.getenv("INBOX_DB_PATH", "/data/inbox.db")),
@@ -61,6 +76,13 @@ class Settings:
             cookie_secure=os.getenv("COOKIE_SECURE", "0").strip() == "1",
             price_input_per_1m=number("AI_PRICE_INPUT_PER_1M", 0.28),
             price_output_per_1m=number("AI_PRICE_OUTPUT_PER_1M", 0.42),
+            cheap_price_input_per_1m=number("AI_CHEAP_PRICE_INPUT_PER_1M", 0.14),
+            cheap_price_output_per_1m=number("AI_CHEAP_PRICE_OUTPUT_PER_1M", 0.21),
+            cache_enabled=os.getenv("CACHE_ENABLED", "1").strip() == "1",
+            cache_ttl_s=number("CACHE_TTL_S", 7 * 24 * 3600),
+            chat_cache_ttl_s=number("CHAT_CACHE_TTL_S", 300),
+            user_daily_limit=max(0, int(number("USER_DAILY_LIMIT", 200))),
+            daily_budget_usd=number("AI_DAILY_BUDGET_USD", 5.0),
             monitoring_base_url=os.getenv("MONITORING_BASE_URL", "http://127.0.0.1:8031").rstrip("/"),
             monitoring_timeout_s=number("MONITORING_TIMEOUT", 15),
             watcher_enabled=os.getenv("WATCHER_ENABLED", "1").strip() == "1",
@@ -84,6 +106,9 @@ class Settings:
     def public(self) -> dict[str, object]:
         return {
             "model": self.ai_model,
+            "cheap_model": self.ai_cheap_model,
             "mode": self.ai_mode,
             "configured": bool(self.ai_api_key),
+            "cache_enabled": self.cache_enabled,
+            "max_concurrency": self.ai_max_concurrency,
         }

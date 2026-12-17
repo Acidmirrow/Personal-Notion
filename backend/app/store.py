@@ -9,7 +9,7 @@ import sqlite3
 import time
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -97,6 +97,23 @@ class PageStore:
             connection.execute("""CREATE TABLE IF NOT EXISTS watch_state (
                 owner TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
                 PRIMARY KEY(owner, key))""")
+            connection.execute("""CREATE TABLE IF NOT EXISTS ai_cache (
+                owner TEXT NOT NULL, key TEXT NOT NULL, kind TEXT NOT NULL,
+                model TEXT NOT NULL, created_at TEXT NOT NULL, expires_at REAL NOT NULL,
+                value TEXT NOT NULL, unit_tokens INTEGER NOT NULL DEFAULT 0,
+                unit_cost_usd REAL NOT NULL DEFAULT 0, hits INTEGER NOT NULL DEFAULT 0,
+                saved_tokens_total INTEGER NOT NULL DEFAULT 0,
+                saved_cost_total REAL NOT NULL DEFAULT 0,
+                PRIMARY KEY(owner, key))""")
+            connection.execute("""CREATE TABLE IF NOT EXISTS request_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL,
+                created_at TEXT NOT NULL, endpoint TEXT NOT NULL,
+                outcome TEXT NOT NULL, reason TEXT)""")
+            connection.execute("""CREATE INDEX IF NOT EXISTS idx_request_log_owner_time
+                ON request_log(owner, created_at)""")
+            event_columns = {row[1] for row in connection.execute("PRAGMA table_info(ai_events)")}
+            if "queue_ms" not in event_columns:
+                connection.execute("ALTER TABLE ai_events ADD COLUMN queue_ms INTEGER NOT NULL DEFAULT 0")
             connection.execute("""CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
                 owner UNINDEXED, page_id UNINDEXED, title, fragment, tokenize='unicode61')""")
             for row in connection.execute("""SELECT * FROM pages WHERE owner=? AND id NOT IN
@@ -302,6 +319,10 @@ class PageStore:
                 connection.execute("DELETE FROM pages WHERE owner=?", (self.owner,))
             connection.execute("UPDATE generations SET rev=rev+1 WHERE owner=?", (self.owner,))
             connection.execute("DELETE FROM chat_messages WHERE owner=?", (self.owner,))
+            if workspace:
+                connection.execute("DELETE FROM ai_cache WHERE owner=?", (self.owner,))
+            else:
+                connection.execute("DELETE FROM ai_cache WHERE owner=? AND kind='chat'", (self.owner,))
 
     @staticmethod
     def _chat_row(row: sqlite3.Row) -> dict[str, Any]:
@@ -335,6 +356,7 @@ class PageStore:
             "tools": json.dumps([str(t)[:80] for t in tools], ensure_ascii=False),
             "error_type": (str(event.get("error_type"))[:80] if event.get("error_type") else None),
             "retries": max(0, int(event.get("retries") or 0)),
+            "queue_ms": max(0, int(event.get("queue_ms") or 0)),
             "request_id": (str(event.get("request_id"))[:64] if event.get("request_id") else None),
         }
         with self._write() as db:
@@ -342,13 +364,14 @@ class PageStore:
                 """INSERT INTO ai_events
                    (id, created_at, owner, kind, model, status, prompt_tokens,
                     completion_tokens, total_tokens, cost_usd, duration_ms, tools,
-                    error_type, retries, request_id)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    error_type, retries, queue_ms, request_id)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     row["id"], row["created_at"], self.owner, row["kind"], row["model"],
                     row["status"], row["prompt_tokens"], row["completion_tokens"],
                     row["total_tokens"], row["cost_usd"], row["duration_ms"],
-                    row["tools"], row["error_type"], row["retries"], row["request_id"],
+                    row["tools"], row["error_type"], row["retries"], row["queue_ms"],
+                    row["request_id"],
                 ),
             )
         return {**row, "tools": tools}
@@ -455,6 +478,178 @@ class PageStore:
                    ON CONFLICT(owner, key) DO UPDATE SET value=excluded.value""",
                 (self.owner, key, value),
             )
+
+    # ---------- кэш и лимиты (урок 34) ----------
+
+    def cache_get(self, key: str, kind: str | None = None) -> dict[str, Any] | None:
+        now = time.time()
+        with self._write() as db:
+            row = db.execute(
+                "SELECT * FROM ai_cache WHERE owner=? AND key=?", (self.owner, key)
+            ).fetchone()
+            if row is None:
+                return None
+            if kind and row["kind"] != kind:
+                return None
+            if float(row["expires_at"]) <= now:
+                db.execute("DELETE FROM ai_cache WHERE owner=? AND key=?", (self.owner, key))
+                return None
+            db.execute(
+                """UPDATE ai_cache SET hits=hits+1,
+                   saved_tokens_total=saved_tokens_total+unit_tokens,
+                   saved_cost_total=saved_cost_total+unit_cost_usd
+                   WHERE owner=? AND key=?""",
+                (self.owner, key),
+            )
+        try:
+            value = json.loads(row["value"])
+        except ValueError:
+            return None
+        return value if isinstance(value, dict) else None
+
+    def cache_put(
+        self,
+        key: str,
+        *,
+        kind: str,
+        model: str,
+        value: dict[str, Any],
+        ttl_s: float,
+        unit_tokens: int = 0,
+        unit_cost_usd: float = 0.0,
+    ) -> None:
+        if ttl_s <= 0:
+            return
+        with self._write() as db:
+            db.execute(
+                """INSERT INTO ai_cache
+                   (owner, key, kind, model, created_at, expires_at, value,
+                    unit_tokens, unit_cost_usd)
+                   VALUES (?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(owner, key) DO UPDATE SET
+                     kind=excluded.kind, model=excluded.model,
+                     created_at=excluded.created_at, expires_at=excluded.expires_at,
+                     value=excluded.value, unit_tokens=excluded.unit_tokens,
+                     unit_cost_usd=excluded.unit_cost_usd""",
+                (
+                    self.owner, key, kind, model, _now(), time.time() + float(ttl_s),
+                    json.dumps(value, ensure_ascii=False), max(0, int(unit_tokens)),
+                    max(0.0, float(unit_cost_usd)),
+                ),
+            )
+
+    def cache_stats(self, since: str | None = None) -> dict[str, Any]:
+        with self._connect() as db:
+            if since:
+                row = db.execute(
+                    """SELECT COALESCE(SUM(hits),0) AS hits,
+                       COALESCE(SUM(saved_tokens_total),0) AS saved_tokens,
+                       COALESCE(SUM(saved_cost_total),0) AS saved_cost_usd,
+                       COUNT(*) AS entries
+                       FROM ai_cache WHERE owner=? AND created_at>=?""",
+                    (self.owner, since),
+                ).fetchone()
+            else:
+                row = db.execute(
+                    """SELECT COALESCE(SUM(hits),0) AS hits,
+                       COALESCE(SUM(saved_tokens_total),0) AS saved_tokens,
+                       COALESCE(SUM(saved_cost_total),0) AS saved_cost_usd,
+                       COUNT(*) AS entries
+                       FROM ai_cache WHERE owner=?""",
+                    (self.owner,),
+                ).fetchone()
+        return {
+            "hits": int(row["hits"] or 0),
+            "saved_tokens": int(row["saved_tokens"] or 0),
+            "saved_cost_usd": round(float(row["saved_cost_usd"] or 0.0), 6),
+            "entries": int(row["entries"] or 0),
+        }
+
+    def daily_cost_usd(self) -> float:
+        start = datetime.now(timezone.utc).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        ).isoformat(timespec="microseconds")
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT COALESCE(SUM(cost_usd),0) AS cost FROM ai_events WHERE owner=? AND created_at>=?",
+                (self.owner, start),
+            ).fetchone()
+        return round(float(row["cost"] or 0.0), 6)
+
+    def requests_today(self) -> int:
+        start = datetime.now(timezone.utc).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        ).isoformat(timespec="microseconds")
+        with self._connect() as db:
+            row = db.execute(
+                """SELECT COUNT(*) AS count FROM request_log
+                   WHERE owner=? AND created_at>=? AND outcome='allowed'""",
+                (self.owner, start),
+            ).fetchone()
+        return int(row["count"] or 0)
+
+    def reserve_request(
+        self, *, user_daily_limit: int, daily_budget_usd: float, endpoint: str
+    ) -> tuple[bool, str | None, int]:
+        """Проверить лимиты и записать запрос атомарно. Возвращает (allowed, reason, retry_after)."""
+        now = datetime.now(timezone.utc)
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat(timespec="microseconds")
+        tomorrow = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+        retry_after = max(1, int((tomorrow - now).total_seconds()))
+        with self._write() as db:
+            count = db.execute(
+                """SELECT COUNT(*) FROM request_log
+                   WHERE owner=? AND created_at>=? AND outcome='allowed'""",
+                (self.owner, start),
+            ).fetchone()[0]
+            if user_daily_limit > 0 and count >= user_daily_limit:
+                db.execute(
+                    "INSERT INTO request_log(owner,created_at,endpoint,outcome,reason) VALUES (?,?,?,?,?)",
+                    (self.owner, _now(), endpoint[:80], "limited", "user_daily_limit"),
+                )
+                return False, "user_daily_limit", retry_after
+            cost = db.execute(
+                "SELECT COALESCE(SUM(cost_usd),0) FROM ai_events WHERE owner=? AND created_at>=?",
+                (self.owner, start),
+            ).fetchone()[0]
+            if daily_budget_usd > 0 and float(cost) >= daily_budget_usd:
+                db.execute(
+                    "INSERT INTO request_log(owner,created_at,endpoint,outcome,reason) VALUES (?,?,?,?,?)",
+                    (self.owner, _now(), endpoint[:80], "limited", "daily_budget"),
+                )
+                return False, "daily_budget", retry_after
+            db.execute(
+                "INSERT INTO request_log(owner,created_at,endpoint,outcome) VALUES (?,?,?,?)",
+                (self.owner, _now(), endpoint[:80], "allowed"),
+            )
+        return True, None, 0
+
+    def limits_status(self, *, user_daily_limit: int, daily_budget_usd: float) -> dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat(timespec="microseconds")
+        tomorrow = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+        with self._connect() as db:
+            used = db.execute(
+                """SELECT COUNT(*) FROM request_log
+                   WHERE owner=? AND created_at>=? AND outcome='allowed'""",
+                (self.owner, start),
+            ).fetchone()[0]
+            limited = db.execute(
+                """SELECT COUNT(*) FROM request_log
+                   WHERE owner=? AND created_at>=? AND outcome='limited'""",
+                (self.owner, start),
+            ).fetchone()[0]
+        cost = self.daily_cost_usd()
+        return {
+            "user_requests_today": int(used or 0),
+            "user_daily_limit": user_daily_limit,
+            "requests_remaining": max(0, user_daily_limit - int(used or 0)) if user_daily_limit > 0 else None,
+            "limited_requests_today": int(limited or 0),
+            "daily_cost_usd": cost,
+            "daily_budget_usd": daily_budget_usd,
+            "budget_remaining_usd": round(max(0.0, daily_budget_usd - cost), 6) if daily_budget_usd > 0 else None,
+            "reset_at": tomorrow.isoformat(timespec="seconds"),
+        }
 
     @staticmethod
     def _watch_row(row: sqlite3.Row) -> dict[str, Any]:

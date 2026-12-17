@@ -1,5 +1,6 @@
 """Цикл вызовов инструментов внутри одного запроса к Personal Notion."""
 import asyncio
+import hashlib
 import json
 import re
 import sqlite3
@@ -28,6 +29,47 @@ SYSTEM = """Ты помощник Personal Notion. Отвечай кратко �
 monitoring_alerts. Они сами ходят в API мониторинга; не выдумывай цифры и не гадай."""
 
 
+MONITORING_TOOL_NAMES = {
+    "monitoring_summary", "monitoring_requests", "monitoring_errors", "monitoring_alerts",
+}
+WRITE_TOOL_NAMES = {
+    "create_page", "create_pages", "update_page", "add_task", "add_tasks", "update_task",
+}
+_SIMPLE_HINTS = (
+    "привет", "здравств", "добрый день", "спасибо", "пока",
+    "что с сервисом", "что сломал", "ошибк", "расход", "бюджет", "лимит",
+    "медленн", "потратил", "монитор", "токен",
+)
+_WRITE_HINTS = (
+    "создай", "создать", "добавь", "добавить", "удали", "удалить", "переименуй",
+    "измени", "изменить", "обнови", "сохрани", "отметь", "исправь", "подтверд",
+    "заметк", "план", "задач",
+)
+
+
+def is_simple_chat(message: str) -> bool:
+    """Простые сценарии: приветствия и короткие вопросы о состоянии сервиса."""
+    text = re.sub(r"\s+", " ", message.strip().casefold())
+    if not text or len(text) > 160:
+        return False
+    if any(hint in text for hint in _WRITE_HINTS):
+        return False
+    return any(hint in text for hint in _SIMPLE_HINTS)
+
+
+def _is_standalone_for_cache(message: str) -> bool:
+    text = re.sub(r"\s+", " ", message.strip().casefold())
+    if not text or len(text) > 300:
+        return False
+    if any(hint in text for hint in _WRITE_HINTS):
+        return False
+    if any(hint in text for hint in _SIMPLE_HINTS if hint not in {"привет", "спасибо", "пока", "здравств"}):
+        return False
+    context_words = (" это", " этот", " его", " её", " ее", " они", " там", " тогда",
+                     " ещё", " еще", " выше", " ниже", " из него", " в нем", " в нём")
+    return not any(word in f" {text}" for word in context_words)
+
+
 def monitoring_client(settings, store):
     """Фабрика клиента monitoring API; в тестах подменяется."""
     return MonitoringClient(settings, store)
@@ -47,11 +89,44 @@ async def respond(message, settings, store):
     trace = []
     reply = "Достигнут лимит шагов. Уточните запрос."
     proposal = None
+    selected_model = (
+        settings.ai_cheap_model if is_simple_chat(message) and settings.ai_cheap_model
+        else settings.ai_model
+    )
+    cache_key = None
+    if settings.cache_enabled and not settings.ai_mock and _is_standalone_for_cache(message):
+        normalized_message = re.sub(r"\s+", " ", message.strip().casefold())
+        raw_key = f"chat|{generation}|{selected_model}|{normalized_message}"
+        cache_key = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+        cached = store.cache_get(cache_key, "chat")
+        if cached:
+            cached_reply = redact(str(cached.get("reply") or ""))
+            cached_trace = [str(item) for item in cached.get("tools") or []]
+            cached_sources = cached.get("sources") or []
+            meta = {"tools": cached_trace, "sources": cached_sources}
+            action = store.add_chat_exchange(
+                message, cached_reply, generation=generation, meta=meta, proposal=None
+            )
+            return {
+                "reply": cached_reply,
+                "model": str(cached.get("model") or selected_model),
+                "action": action,
+                "cached": True,
+                **meta,
+            }
+    events: list[dict] = []
+
+    def capture(event: dict) -> None:
+        events.append(event)
+        store.record_ai_event(event)
+
     deletion = re.match(r"(?:пожалуйста[, ]+)?(?:удали(?:ть|те)?|сотри|очисти|delete|remove)\b", message.strip(), re.I)
     if deletion:
         reply = "Удаление доступно только вручную. Выберите запись или задачу в разделе удаления."
     for _ in range(0 if deletion else 7):
-        answer = await complete(messages, settings, TOOLS, record=store.record_ai_event, kind="chat")
+        answer = await complete(
+            messages, settings, TOOLS, record=capture, kind="chat", model=selected_model
+        )
         calls = answer.get("tool_calls") or []
         if not calls:
             reply = redact(str(answer.get("content") or "").strip())
@@ -93,8 +168,23 @@ async def respond(message, settings, store):
             reply = "Инструмент недоступен. Не удалось получить результат. Повторите запрос позже."
             break
     meta = {"tools": trace, "sources": tools.sources}
+    cacheable = (
+        cache_key is not None
+        and proposal is None
+        and not deletion
+        and not any(name in MONITORING_TOOL_NAMES or name in WRITE_TOOL_NAMES for name in trace)
+        and not any(name not in {"search_pages", "filter_pages", "get_page", "count_tasks", "rag_search"} for name in trace)
+    )
+    if cacheable and events:
+        store.cache_put(
+            cache_key, kind="chat", model=selected_model,
+            value={"reply": reply, "tools": trace, "sources": tools.sources, "model": selected_model},
+            ttl_s=settings.chat_cache_ttl_s,
+            unit_tokens=sum(int(event.get("total_tokens") or 0) for event in events),
+            unit_cost_usd=sum(float(event.get("cost_usd") or 0.0) for event in events),
+        )
     action = store.add_chat_exchange(message, reply, generation=generation, meta=meta, proposal=proposal)
-    return {"reply": reply, "model": settings.ai_model, "action": action, **meta}
+    return {"reply": reply, "model": selected_model, "action": action, "cached": False, **meta}
 
 
 async def decide(action_id, approve, settings, store):
@@ -108,7 +198,10 @@ async def decide(action_id, approve, settings, store):
                     tool_result(call, {"applied": True, "page_id": page["id"], "title": page["title"]})]
         try:
             result = await asyncio.wait_for(
-                complete(messages, settings, record=store.record_ai_event, kind="followup"),
+                complete(
+                    messages, settings, record=store.record_ai_event, kind="followup",
+                    model=settings.ai_cheap_model or settings.ai_model,
+                ),
                 timeout=12,
             )
             detail = redact(str(result.get("content") or "").strip())
