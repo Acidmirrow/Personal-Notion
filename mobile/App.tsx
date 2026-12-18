@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { ButterflyPanel } from "./ButterflyPanel";
 import {
   ActivityIndicator,
   Alert,
@@ -74,7 +75,7 @@ export default function App() {
   const [measurement, setMeasurement] = useState<MeasurementReport | null>(null);
   const [measureBusy, setMeasureBusy] = useState(false);
   const [measureError, setMeasureError] = useState("");
-  const [tab, setTab] = useState<"capture" | "notes" | "assistant" | "monitoring">("capture");
+  const [tab, setTab] = useState<"capture" | "notes" | "links" | "assistant" | "monitoring">("capture");
 
   const api = useMemo(() => createInboxClient({ baseUrl: apiBase, token }), [token]);
 
@@ -417,6 +418,7 @@ export default function App() {
             {([
               ["capture", "Внести"],
               ["notes", "Заметки"],
+              ["links", "Связи"],
               ["assistant", "Помощник"],
               ["monitoring", "Мониторинг"],
             ] as const).map(([key, label]) => (
@@ -452,6 +454,8 @@ export default function App() {
             </Pressable>
           </View>}
           {!!error && <Text style={styles.error}>{error}</Text>}
+
+          {tab === "links" && <ButterflyPanel api={api} pages={pages} refresh={refresh} />}
 
           {tab === "assistant" && <View style={styles.chatBox}>
             <Text style={styles.sectionLabel}>AI-ЧАТ · {AI_MODEL}</Text>

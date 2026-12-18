@@ -212,6 +212,57 @@ export interface InboxClientOptions {
   fetchImpl?: typeof fetch;
 }
 
+export type ImpactKey = "shift" | "bridge" | "mvp";
+export type ImpactNode = { id: string; label: string; page: string; due: string };
+export type ImpactEdge = { start: string; end: string; page: string; quote: string; kind: "text" | "ai" | "saved" };
+export type ImpactMap = {
+  nodes: ImpactNode[]; edges: ImpactEdge[]; versions: Record<string, string>;
+  source: string; release: string; event: string; delay: number; mode: "mock" | "live" | "manual";
+  advice: Partial<Record<ImpactKey, string>>;
+  sources: { page_id: string; title: string; fragment: string; updated_at: string }[];
+};
+export type ImpactPlan = Pick<ImpactMap, "source" | "release" | "versions" | "delay" | "event"> & {
+  dates: Record<string, string>; links: [string, string][]; bridge: number;
+};
+export type ImpactChoice = {
+  key: ImpactKey; title: string; release_due: string; proof: string; delta: Record<string, number>;
+  dependencies: Record<string, string[]>;
+  extra_in_receipt: boolean;
+  changes: {id: string; before: string; after: string}[]; extra: {text: string; due: string}[];
+};
+export type Forecast = { depth: Record<string, number>; scenarios: ImpactChoice[]; expires: number };
+
+export function initialPlan(map: ImpactMap): ImpactPlan {
+  const { source, release, delay, event, versions } = map;
+  return { source, release, delay, event, versions, bridge: Math.min(2, delay),
+    dates: Object.fromEntries(map.nodes.map(n => [n.id, n.due])), links: map.edges.map(e => [e.start, e.end]) };
+}
+
+export const assumptions: Record<ImpactKey, string> = {
+  shift: "Весь объём сохраняется. Сдвигаем зависимые сроки без сокращения интервалов.",
+  bridge: "После подготовки замены можно продолжить работу. Оригинал подключаем и проверяем отдельно.",
+  mvp: "Выпуск без зависимой части возможен. Завершаем её после первого релиза.",
+};
+
+export function impactChanges(map: ImpactMap, plan: ImpactPlan, choice: ImpactChoice): string[] {
+  const lines = choice.changes.map(c => {
+    const n = map.nodes.find(item => item.id === c.id)!;
+    return `${n.label}: ${n.due || "без срока"} → ${c.after}`;
+  });
+  if (choice.extra_in_receipt) {
+    lines.push("Чтобы не превысить лимит в 24 задачи, новые задачи будут в отдельной заметке.");
+  }
+  lines.push(...choice.extra.map(t => `+ ${t.text} · ${t.due}`));
+  const names = new Map(map.nodes.map(n => [n.id, n.label]));
+  choice.extra.forEach((t, i) => names.set(`new:${i}`, t.text));
+  for (const [id, parents] of Object.entries(choice.dependencies)) {
+    lines.push(`${names.get(id)} ← ${parents.map(p => names.get(p)).join(", ") || "без предшественников в выборке"}`);
+  }
+  lines.push(`+ Заметка «Эффект бабочки · ${choice.title}»: ${plan.event} Срок релиза: ${choice.release_due}.`);
+  lines.push("Предыдущее решение по этому релизу, если оно есть, будет отмечено как заменённое.");
+  return lines;
+}
+
 export function createInboxClient({ baseUrl, token, fetchImpl }: InboxClientOptions) {
   const root = baseUrl.replace(/\/+$/, "");
   let authToken = token ?? "";
@@ -259,6 +310,14 @@ export function createInboxClient({ baseUrl, token, fetchImpl }: InboxClientOpti
         authToken = "";
       }
     },
+    analyzeImpact: (pages: string[], event: string, manual = false) =>
+      request<ImpactMap>("/api/butterfly/analyze", { method: "POST", body: JSON.stringify({pages, event, manual}) }),
+    previewImpact: (plan: ImpactPlan) =>
+      request<Forecast>("/api/butterfly/preview", { method: "POST", body: JSON.stringify(plan) }),
+    applyImpact: (plan: ImpactPlan, choice: ImpactChoice, expires: number) =>
+      request<{page: {id: string}; receipt: string}>("/api/butterfly/apply", {
+        method: "POST", body: JSON.stringify({plan, key: choice.key, proof: choice.proof, expires, confirm: true}),
+      }),
     listPages: async () => {
       const data = await request<{ pages: InboxPage[] }>("/api/pages");
       return data.pages;

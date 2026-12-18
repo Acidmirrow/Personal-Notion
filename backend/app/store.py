@@ -116,6 +116,15 @@ class PageStore:
                 connection.execute("ALTER TABLE ai_events ADD COLUMN queue_ms INTEGER NOT NULL DEFAULT 0")
             connection.execute("""CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
                 owner UNINDEXED, page_id UNINDEXED, title, fragment, tokenize='unicode61')""")
+            # Старые фрагменты могли содержать незамаскированные поля JSON.
+            # Обновляем производные данные одного владельца, не меняя оригиналы.
+            connection.execute("""CREATE TABLE IF NOT EXISTS fts_versions (
+                owner TEXT PRIMARY KEY, version INTEGER NOT NULL)""")
+            if not connection.execute("SELECT 1 FROM fts_versions WHERE owner=? AND version>=1",
+                                      (self.owner,)).fetchone():
+                connection.execute("DELETE FROM notes_fts WHERE owner=?", (self.owner,))
+                connection.execute("DELETE FROM ai_cache WHERE owner=? AND kind='chat'", (self.owner,))
+                connection.execute("INSERT OR REPLACE INTO fts_versions VALUES (?,1)", (self.owner,))
             for row in connection.execute("""SELECT * FROM pages WHERE owner=? AND id NOT IN
                     (SELECT page_id FROM notes_fts WHERE owner=?)""", (self.owner, self.owner)):
                 self._index(connection, self._row(row))
@@ -129,30 +138,40 @@ class PageStore:
     def _index(self, db, page):
         key = (self.owner, page["id"])
         db.execute("DELETE FROM notes_fts WHERE owner=? AND page_id=?", key)
-        parts = [page["summary"], " ".join(page["tags"])]
+        archived = any(b.get("decision", {}).get("superseded_by") for b in page["blocks"])
+        parts = [] if archived else [page["summary"], " ".join(page["tags"])]
         for block in page["blocks"]:
             if block["type"] == "task":
                 status = "Готово" if block.get("checked") else "Открыто"
                 parts.append(f'{status}: {block["text"]}')
-            elif block["type"] != "heading":
+            elif not archived and block["type"] != "heading":
                 parts.append(block["text"])
+        if archived and not parts:
+            return
         text = "\n".join(dict.fromkeys(filter(None, parts))) or page["title"]
         text = redact(text)
         db.executemany("INSERT INTO notes_fts VALUES (?,?,?,?)", [
-            (*key, redact(page["title"]), text[i:i+600]) for i in range(0, len(text), 520)
+            (*key, "Задачи" if archived else redact(page["title"]), text[i:i+600])
+            for i in range(0, len(text), 520)
         ])
 
-    def retrieve(self, query: str, limit: int = 4) -> list[dict]:
+    def retrieve(self, query: str, limit: int = 4, *, page_ids: list[str] | None = None) -> list[dict]:
         words = re.findall(r"[^\W_]+", query.lower())
         skip = {"что", "как", "где", "для", "когда", "это", "про", "мне", "найди", "какие", "было", "или"}
         tokens = [w for w in dict.fromkeys(words) if w not in skip and (len(w) > 1 or w.isdigit())][:16]
         if not tokens:
             return []
         match = " OR ".join(f'"{w}"*' for w in tokens)
+        scope = ""
+        if page_ids is not None:
+            if not page_ids:
+                return []
+            scope = " AND f.page_id IN (" + ",".join("?" for _ in page_ids) + ")"
         with self._connect() as db:
             rows = db.execute("""SELECT f.page_id, f.title, f.fragment, p.updated_at
                 FROM notes_fts AS f JOIN pages AS p ON p.id=f.page_id AND p.owner=f.owner
-                WHERE f.owner=? AND notes_fts MATCH ? ORDER BY rank LIMIT ?""", (self.owner, match, limit))
+                WHERE f.owner=? AND notes_fts MATCH ?""" + scope + " ORDER BY rank LIMIT ?",
+                (self.owner, match, *(page_ids or []), limit))
             return [dict(row) for row in rows]
 
     def _connect(self) -> sqlite3.Connection:

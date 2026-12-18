@@ -1,4 +1,5 @@
 import { Workspace } from "./Workspace";
+import { Butterfly } from "./Butterfly";
 import { useEffect, useMemo, useState } from "react";
 import {
   AI_MODEL,
@@ -11,11 +12,12 @@ const apiBase =
   (import.meta.env.DEV ? "http://localhost:8031" : "");
 const TOKEN_KEY = "pn_access_token";
 
-type Tab = "capture" | "notes" | "assistant" | "monitoring";
+type Tab = "capture" | "notes" | "links" | "assistant" | "monitoring";
 
 const TAB_TITLES: Record<Tab, string> = {
   capture: "Внести заметки и задачи",
   notes: "Заметки",
+  links: "Эффект бабочки",
   assistant: "Помощник",
   monitoring: "Мониторинг",
 };
@@ -303,6 +305,14 @@ export default function App() {
                 Заметки
               </button>
               <button
+                className={`workspace-tab ${tab === "links" ? "active" : ""}`}
+                role="tab"
+                aria-selected={tab === "links"}
+                onClick={() => setTab("links")}
+              >
+                Связи
+              </button>
+              <button
                 className={`workspace-tab ${tab === "assistant" ? "active" : ""}`}
                 role="tab"
                 aria-selected={tab === "assistant"}
@@ -414,6 +424,10 @@ export default function App() {
               </section>
             )}
 
+            {tab === "links" && <Butterfly pages={pages} {...workspaceProps} onOpen={page => {
+              setSelected(page);
+              setTab("notes");
+            }} />}
             {tab === "assistant" && <Workspace active="assistant" {...workspaceProps} />}
 
             {tab === "monitoring" && <Workspace active="monitoring" {...workspaceProps} />}

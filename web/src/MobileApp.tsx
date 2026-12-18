@@ -1,4 +1,5 @@
 import { Workspace } from "./Workspace";
+import { Butterfly } from "./Butterfly";
 import { useEffect, useMemo, useState } from "react";
 import {
   AI_MODEL,
@@ -11,7 +12,7 @@ const apiBase =
   (import.meta.env.DEV ? "http://localhost:8031" : "");
 const TOKEN_KEY = "pn_access_token";
 
-type Tab = "capture" | "notes" | "assistant" | "monitoring";
+type Tab = "capture" | "notes" | "links" | "assistant" | "monitoring";
 
 export default function MobileApp() {
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) ?? "");
@@ -228,6 +229,14 @@ export default function MobileApp() {
           Заметки
         </button>
         <button
+          className={`m-tab ${tab === "links" ? "active" : ""}`}
+          role="tab"
+          aria-selected={tab === "links"}
+          onClick={() => setTab("links")}
+        >
+          Связи
+        </button>
+        <button
           className={`m-tab ${tab === "assistant" ? "active" : ""}`}
           role="tab"
           aria-selected={tab === "assistant"}
@@ -308,6 +317,10 @@ export default function MobileApp() {
         </>
       )}
 
+      {tab === "links" && <Butterfly pages={pages} {...workspaceProps} onOpen={page => {
+              setSelected(page);
+              setTab("notes");
+            }} />}
       {tab === "assistant" && <Workspace active="assistant" {...workspaceProps} />}
 
       {tab === "monitoring" && <Workspace active="monitoring" {...workspaceProps} />}

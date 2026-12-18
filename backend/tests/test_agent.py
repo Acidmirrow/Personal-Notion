@@ -48,6 +48,34 @@ def api(tmp_path, monkeypatch):
             main.app.dependency_overrides.clear()
 
 
+def test_page_responses_mask_before_event_selection_without_editing_sources(api, monkeypatch):
+    from app import main
+
+    client, db = api
+    title = 'Проект {"password":"TitleCanary"}'
+    text = 'Поставка ' + 'x' * 545 + ' {"password":"BodyCanary ' + 'y' * 150 + '"}'
+    page = note(db, title, text)
+    db.add_chat_exchange(title, text)
+    seen = []
+    original = main.enrich_cached
+
+    async def capture(value, *args):
+        seen.append(value)
+        return await original(value, *args)
+
+    monkeypatch.setattr(main, 'enrich_cached', capture)
+    payload = {"title": title, "text": text}
+    responses = [client.get('/api/pages'), client.get('/api/pages/' + page['id']),
+                 client.post('/api/pages', json=payload), client.post('/api/pages/bulk', json={'pages': [payload]}),
+                 client.get('/api/chat/history')]
+    assert all(r.status_code == 200 for r in responses)
+    assert [r.request.url.path for r in responses if 'Canary' in r.text] == []
+    assert len(seen) == 2 and all('Canary' not in s for s in seen)
+    visible = responses[0].json()['pages'][0]
+    assert '[скрыто]' in visible['title'] and '[скрыто]' in visible['summary']
+    assert visible['updated_at'] == page['updated_at'] and db.get(page['id']) == page
+
+
 def test_manual_delete_and_reset(api):
     client, db = api
     other = PageStore(db.path, "b")

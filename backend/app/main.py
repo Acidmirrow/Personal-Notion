@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field, StrictBool, ConfigDict
 
 from .ai import enrich_cached
-from . import agent, monitoring
+from . import agent, butterfly, monitoring
 from .auth import (
     COOKIE_NAME,
     SESSION_TTL_S,
@@ -24,6 +24,7 @@ from .auth import (
     current_user,
     require_user,
 )
+from .privacy import redact, safe_fields
 from .settings import Settings
 from .store import Conflict, PageStore
 from .watcher import Watcher
@@ -258,7 +259,9 @@ async def logout(response: Response) -> dict[str, bool]:
 async def list_pages(
     limit: int = 50, _user: str = Depends(_require_auth)
 ) -> dict[str, Any]:
-    return {"pages": store.list_pages(min(max(limit, 1), 100))}
+    # Клиенты используют заголовок и описание для события. Маскируем до обрезки в UI,
+    # не меняя оригиналы и версии, которые понадобятся при подтверждении плана.
+    return {"pages": safe_fields(store.list_pages(min(max(limit, 1), 100)))}
 
 
 @app.get("/api/pages/{page_id}")
@@ -266,7 +269,7 @@ async def get_page(page_id: str, _user: str = Depends(_require_auth)) -> dict[st
     page = store.get(page_id)
     if page is None:
         raise HTTPException(status_code=404, detail="Страница не найдена")
-    return {"page": page}
+    return {"page": safe_fields(page)}
 
 
 @app.post("/api/pages")
@@ -276,7 +279,7 @@ async def create_page(
     _require_capacity("pages")
     generation = store.generation()
     try:
-        enrichment, mode = await enrich_cached(payload.text, settings, store)
+        enrichment, mode = await enrich_cached(redact(payload.text), settings, store)
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     page = store.create(
@@ -286,7 +289,7 @@ async def create_page(
         blocks=enrichment.blocks,
         generation=generation,
     )
-    return {"page": page, "ai_mode": mode}
+    return {"page": safe_fields(page), "ai_mode": mode}
 
 
 @app.post("/api/pages/bulk")
@@ -299,7 +302,7 @@ async def create_pages(
     modes: set[str] = set()
     for item in payload.pages:
         try:
-            enrichment, mode = await enrich_cached(item.text, settings, store)
+            enrichment, mode = await enrich_cached(redact(item.text), settings, store)
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         page = store.create(
@@ -312,7 +315,7 @@ async def create_pages(
         created.append(page)
         modes.add(mode)
     combined = "live" if "live" in modes else "cache" if "cache" in modes else "mock"
-    return {"pages": created, "ai_mode": combined}
+    return {"pages": safe_fields(created), "ai_mode": combined}
 
 
 @app.exception_handler(RequestValidationError)
@@ -361,11 +364,28 @@ async def delete_task(page_id: str, task_id: str, payload: DeleteItem, _user: st
     return {"ok": True}
 
 
+@app.post("/api/butterfly/analyze")
+async def analyze_impact(payload: butterfly.Analysis, _user: str = Depends(_require_auth)):
+    if not payload.manual:
+        _require_capacity("butterfly")
+    return await butterfly.analyze(payload, store, settings)
+
+
+@app.post("/api/butterfly/preview")
+def preview_impact(payload: butterfly.Plan, _user: str = Depends(_require_auth)):
+    return butterfly.preview(payload, store, settings)
+
+
+@app.post("/api/butterfly/apply")
+def apply_impact(payload: butterfly.Approval, _user: str = Depends(_require_auth)):
+    return butterfly.apply(payload, store, settings)
+
+
 @app.post("/api/chat")
 async def ai_chat(payload: ChatRequest, _user: str = Depends(_require_auth)) -> dict[str, Any]:
     _require_capacity("chat")
     try:
-        return await agent.respond(payload.message, settings, store)
+        return safe_fields(await agent.respond(payload.message, settings, store))
     except RuntimeError as exc:
         detail = str(exc) if str(exc) else "Не удалось получить ответ модели. Повторите запрос позже."
         raise HTTPException(503, detail) from exc
@@ -379,14 +399,14 @@ class Decision(BaseModel):
 
 @app.post("/api/chat/decision")
 async def decide(payload: Decision, _user: str = Depends(_require_auth)):
-    return await agent.decide(payload.id, payload.approve, settings, store)
+    return safe_fields(await agent.decide(payload.id, payload.approve, settings, store))
 
 
 @app.get("/api/chat/history")
 async def chat_history(
     limit: int = 100, _user: str = Depends(_require_auth)
 ) -> dict[str, Any]:
-    return {"messages": store.list_chat_messages(min(max(limit, 1), 200))}
+    return {"messages": safe_fields(store.list_chat_messages(min(max(limit, 1), 200)))}
 
 
 @app.delete("/api/chat/history")
